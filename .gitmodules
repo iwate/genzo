@@ -1,0 +1,3 @@
+[submodule "lib/LibRaw"]
+	path = lib/LibRaw
+	url = https://github.com/LibRaw/LibRaw.git

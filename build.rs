@@ -1,0 +1,82 @@
+use std::path::{Path, PathBuf};
+
+fn main() {
+    let libraw_root = PathBuf::from("lib/LibRaw");
+    let src_root = libraw_root.join("src");
+
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=lib/LibRaw/libraw/libraw.h");
+    println!("cargo:rerun-if-changed=lib/LibRaw/libraw/libraw_types.h");
+
+    let mut cpp_files = Vec::new();
+    collect_cpp_files(&src_root, &mut cpp_files);
+
+    let mut build = cc::Build::new();
+    build.cpp(true);
+    build.std("c++17");
+    build.include(&libraw_root);
+    build.define("LIBRAW_NODLL", None);
+    build.warnings(false);
+
+    for file in cpp_files {
+        build.file(file);
+    }
+
+    build.compile("raw");
+
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR is not set"));
+    // Find GCC include path for `include_next` resolution (needed on Debian/Ubuntu)
+    let gcc_include = find_gcc_include_dir();
+
+    let mut builder = bindgen::Builder::default()
+        .header("lib/LibRaw/libraw/libraw.h")
+        .clang_arg("-Ilib/LibRaw")
+        .allowlist_function("libraw_.*")
+        .allowlist_type("libraw_.*")
+        .allowlist_var("LIBRAW_.*");
+
+    if let Some(path) = gcc_include {
+        builder = builder.clang_arg(format!("-I{}", path));
+    }
+
+    let bindings = builder
+        .generate()
+        .expect("Unable to generate bindings");
+
+    bindings
+        .write_to_file(out_dir.join("bindings.rs"))
+        .expect("Couldn't write bindings");
+}
+
+fn collect_cpp_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let entries = std::fs::read_dir(dir).expect("failed to read source directory");
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let rel = path.to_string_lossy();
+            if rel.contains("/integration") {
+                continue;
+            }
+            collect_cpp_files(&path, out);
+        } else if matches!(path.extension().and_then(|e| e.to_str()), Some("cpp" | "c")) {
+            out.push(path);
+        }
+    }
+}
+
+/// Find the GCC private include directory (provides `limits.h` for `#include_next`).
+fn find_gcc_include_dir() -> Option<String> {
+    // Try `gcc -print-file-name=include` to find the private include path.
+    let output = std::process::Command::new("gcc")
+        .arg("-print-file-name=include")
+        .output()
+        .ok()?;
+    if output.status.success() {
+        let path = String::from_utf8(output.stdout).ok()?;
+        let path = path.trim().to_string();
+        if !path.is_empty() && path != "include" {
+            return Some(path);
+        }
+    }
+    None
+}

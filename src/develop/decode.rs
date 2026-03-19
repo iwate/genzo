@@ -1,0 +1,335 @@
+use crate::ui::{
+    info_bar::ExifInfo,
+    metadata_modal::{MetadataEntry, extract_all_metadata},
+};
+use color_eyre::eyre::{Result, eyre};
+use image::{DynamicImage, ImageBuffer, Rgb};
+use std::{
+    ffi::{CStr, CString},
+    os::raw::{c_char, c_float, c_int, c_uint},
+    path::{Path, PathBuf},
+    slice,
+};
+use time::OffsetDateTime;
+
+mod ffi {
+    use super::{c_char, c_float, c_int, c_uint};
+
+    #[repr(C)]
+    pub struct libraw_data_t {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    pub struct libraw_processed_image_t {
+        pub type_: c_int,
+        pub height: u16,
+        pub width: u16,
+        pub colors: u16,
+        pub bits: u16,
+        pub data_size: c_uint,
+        pub data: [u8; 1],
+    }
+
+    #[repr(C)]
+    pub struct libraw_imgother_t {
+        pub iso_speed: c_float,
+        pub shutter: c_float,
+        pub aperture: c_float,
+        pub focal_len: c_float,
+        pub timestamp: i64,
+        pub shot_order: c_uint,
+        pub gpsdata: [c_uint; 32],
+    }
+
+    #[repr(C)]
+    pub struct libraw_iparams_t {
+        pub guard: [c_char; 4],
+        pub make: [c_char; 64],
+        pub model: [c_char; 64],
+    }
+
+    #[repr(C)]
+    pub struct libraw_lensinfo_t {
+        pub min_focal: c_float,
+        pub max_focal: c_float,
+        pub max_ap_4_min_focal: c_float,
+        pub max_ap_4_max_focal: c_float,
+        pub exif_max_ap: c_float,
+        pub lens_make: [c_char; 128],
+        pub lens: [c_char; 128],
+    }
+
+    pub const LIBRAW_IMAGE_BITMAP: c_int = 2;
+
+    unsafe extern "C" {
+        pub fn libraw_init(flags: c_uint) -> *mut libraw_data_t;
+        pub fn libraw_open_file(ptr: *mut libraw_data_t, path: *const c_char) -> c_int;
+        pub fn libraw_unpack(ptr: *mut libraw_data_t) -> c_int;
+        pub fn libraw_dcraw_process(ptr: *mut libraw_data_t) -> c_int;
+        pub fn libraw_dcraw_make_mem_image(
+            ptr: *mut libraw_data_t,
+            errc: *mut c_int,
+        ) -> *mut libraw_processed_image_t;
+        pub fn libraw_dcraw_clear_mem(img: *mut libraw_processed_image_t);
+        pub fn libraw_recycle(ptr: *mut libraw_data_t);
+        pub fn libraw_close(ptr: *mut libraw_data_t);
+        pub fn libraw_strerror(code: c_int) -> *const c_char;
+
+        pub fn libraw_get_iheight(ptr: *mut libraw_data_t) -> c_int;
+        pub fn libraw_get_iwidth(ptr: *mut libraw_data_t) -> c_int;
+        pub fn libraw_get_imgother(ptr: *mut libraw_data_t) -> *mut libraw_imgother_t;
+        pub fn libraw_get_iparams(ptr: *mut libraw_data_t) -> *mut libraw_iparams_t;
+        pub fn libraw_get_lensinfo(ptr: *mut libraw_data_t) -> *mut libraw_lensinfo_t;
+    }
+}
+
+#[derive(Debug)]
+pub struct DecodeResult {
+    pub image: DynamicImage,
+    pub exif: ExifInfo,
+    pub metadata: Vec<MetadataEntry>,
+}
+
+struct LibRawHandle {
+    ptr: *mut ffi::libraw_data_t,
+}
+
+impl LibRawHandle {
+    fn new() -> Result<Self> {
+        let ptr = unsafe { ffi::libraw_init(0) };
+        if ptr.is_null() {
+            return Err(eyre!("libraw_init returned null"));
+        }
+        Ok(Self { ptr })
+    }
+
+    fn as_ptr(&self) -> *mut ffi::libraw_data_t {
+        self.ptr
+    }
+}
+
+impl Drop for LibRawHandle {
+    fn drop(&mut self) {
+        unsafe {
+            ffi::libraw_recycle(self.ptr);
+            ffi::libraw_close(self.ptr);
+        }
+    }
+}
+
+pub fn decode(path: &Path) -> Result<DecodeResult> {
+    let path_str = path
+        .to_str()
+        .ok_or_else(|| eyre!("path is not valid UTF-8"))?;
+    let c_path = CString::new(path_str)?;
+
+    let handle = LibRawHandle::new()?;
+
+    check_libraw_error(unsafe { ffi::libraw_open_file(handle.as_ptr(), c_path.as_ptr()) })?;
+    check_libraw_error(unsafe { ffi::libraw_unpack(handle.as_ptr()) })?;
+    check_libraw_error(unsafe { ffi::libraw_dcraw_process(handle.as_ptr()) })?;
+
+    let mut errc = 0;
+    let processed = unsafe { ffi::libraw_dcraw_make_mem_image(handle.as_ptr(), &mut errc) };
+    check_libraw_error(errc)?;
+    if processed.is_null() {
+        return Err(eyre!("libraw_dcraw_make_mem_image returned null"));
+    }
+
+    let image = to_dynamic_image(processed)?;
+    unsafe { ffi::libraw_dcraw_clear_mem(processed) };
+
+    let exif = extract_exif(handle.as_ptr());
+    let metadata = extract_metadata(path).unwrap_or_default();
+
+    Ok(DecodeResult {
+        image,
+        exif,
+        metadata,
+    })
+}
+
+fn extract_metadata(path: &Path) -> Result<Vec<MetadataEntry>> {
+    extract_all_metadata(path)
+}
+
+pub async fn decode_async(path: PathBuf) -> Result<DecodeResult> {
+    tokio::task::spawn_blocking(move || decode(&path)).await?
+}
+
+fn to_dynamic_image(processed: *mut ffi::libraw_processed_image_t) -> Result<DynamicImage> {
+    let p = unsafe { &*processed };
+    if p.type_ != ffi::LIBRAW_IMAGE_BITMAP {
+        return Err(eyre!("unsupported processed image format: {}", p.type_));
+    }
+
+    let width = p.width as u32;
+    let height = p.height as u32;
+    let colors = p.colors as usize;
+    let bits = p.bits as usize;
+
+    if colors != 3 {
+        return Err(eyre!("unsupported color count: {}", colors));
+    }
+
+    let pixel_count = (width as usize) * (height as usize);
+
+    if bits == 8 {
+        let data_len = pixel_count * colors;
+        let raw = unsafe { slice::from_raw_parts(p.data.as_ptr(), data_len) }.to_vec();
+        let img = ImageBuffer::<Rgb<u8>, _>::from_raw(width, height, raw)
+            .ok_or_else(|| eyre!("failed to build rgb8 image"))?;
+        Ok(DynamicImage::ImageRgb8(img))
+    } else if bits == 16 {
+        let data_len = pixel_count * colors;
+        let ptr = p.data.as_ptr() as *const u16;
+        let raw = unsafe { slice::from_raw_parts(ptr, data_len) }.to_vec();
+        let img = ImageBuffer::<Rgb<u16>, _>::from_raw(width, height, raw)
+            .ok_or_else(|| eyre!("failed to build rgb16 image"))?;
+        Ok(DynamicImage::ImageRgb16(img))
+    } else {
+        Err(eyre!("unsupported bit depth: {}", bits))
+    }
+}
+
+fn extract_exif(ptr: *mut ffi::libraw_data_t) -> ExifInfo {
+    let width = unsafe { ffi::libraw_get_iwidth(ptr) }.max(0) as u32;
+    let height = unsafe { ffi::libraw_get_iheight(ptr) }.max(0) as u32;
+
+    let imgother = unsafe { ffi::libraw_get_imgother(ptr) };
+    let iparams = unsafe { ffi::libraw_get_iparams(ptr) };
+    let lensinfo = unsafe { ffi::libraw_get_lensinfo(ptr) };
+
+    let (iso, shutter_speed, aperture, date_time) = if imgother.is_null() {
+        (None, None, None, None)
+    } else {
+        let other = unsafe { &*imgother };
+        (
+            if other.iso_speed > 0.0 {
+                Some(other.iso_speed.round() as u32)
+            } else {
+                None
+            },
+            format_shutter(other.shutter),
+            format_aperture(other.aperture),
+            format_timestamp(other.timestamp),
+        )
+    };
+
+    ExifInfo {
+        date_time,
+        width,
+        height,
+        iso,
+        shutter_speed,
+        aperture,
+        camera_model: if iparams.is_null() {
+            None
+        } else {
+            c_char_array_to_string(unsafe { (&(*iparams).model).as_ptr() })
+        },
+        lens: if lensinfo.is_null() {
+            None
+        } else {
+            c_char_array_to_string(unsafe { (&(*lensinfo).lens).as_ptr() })
+        },
+    }
+}
+
+fn check_libraw_error(code: i32) -> Result<()> {
+    if code == 0 {
+        Ok(())
+    } else {
+        let message = unsafe {
+            let p = ffi::libraw_strerror(code);
+            if p.is_null() {
+                format!("LibRaw error {}", code)
+            } else {
+                CStr::from_ptr(p).to_string_lossy().to_string()
+            }
+        };
+        Err(eyre!(message))
+    }
+}
+
+fn c_char_array_to_string(ptr: *const c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    let s = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+fn format_shutter(value: f32) -> Option<String> {
+    if value <= 0.0 {
+        return None;
+    }
+    if value < 1.0 {
+        Some(format!("1/{:.0}s", 1.0 / value))
+    } else {
+        Some(format!("{:.1}s", value))
+    }
+}
+
+fn format_aperture(value: f32) -> Option<String> {
+    if value <= 0.0 {
+        None
+    } else {
+        Some(format!("f/{:.1}", value))
+    }
+}
+
+fn format_timestamp(unix_seconds: i64) -> Option<String> {
+    if unix_seconds <= 0 {
+        return None;
+    }
+
+    let dt = OffsetDateTime::from_unix_timestamp(unix_seconds).ok()?;
+    Some(format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        dt.year(),
+        dt.month() as u8,
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shutter_is_formatted_for_fraction_and_seconds() {
+        assert_eq!(format_shutter(0.004), Some("1/250s".to_string()));
+        assert_eq!(format_shutter(1.5), Some("1.5s".to_string()));
+        assert_eq!(format_shutter(0.0), None);
+    }
+
+    #[test]
+    fn aperture_is_formatted() {
+        assert_eq!(format_aperture(2.8), Some("f/2.8".to_string()));
+        assert_eq!(format_aperture(0.0), None);
+    }
+
+    #[test]
+    fn timestamp_is_formatted() {
+        assert_eq!(
+            format_timestamp(1_710_512_400),
+            Some("2024-03-15 14:20:00".to_string())
+        );
+        assert_eq!(format_timestamp(0), None);
+    }
+
+    #[test]
+    fn decode_returns_error_for_missing_file() {
+        let result = decode(Path::new("./tests/assets/does_not_exist.dng"));
+        assert!(result.is_err());
+    }
+}

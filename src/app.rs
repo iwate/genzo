@@ -1,0 +1,342 @@
+use crate::develop::{DevelopParams, decode};
+use crate::ui::{self, control_panel, filer, menu, metadata_modal, preview};
+use crate::ui::{info_bar::ExifInfo, menu::MenuState};
+use color_eyre::eyre::Result;
+use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
+use futures::{FutureExt, StreamExt};
+use image::DynamicImage;
+use ratatui::DefaultTerminal;
+use ratatui_image::{
+    picker::Picker,
+    thread::{ResizeRequest, ThreadProtocol},
+};
+use std::path::PathBuf;
+use tokio::{
+    select,
+    sync::mpsc::{UnboundedReceiver, UnboundedSender},
+};
+
+#[derive(Debug)]
+pub enum DevelopMessage {
+    Success(decode::DecodeResult),
+    Error(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneFocus {
+    Menu,
+    Filer,
+    Preview,
+    ControlPanel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlTab {
+    Params,
+    Yaml,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoomLevel {
+    Fit,
+}
+
+#[derive(Debug, Clone)]
+pub struct UiState {
+    pub focus: PaneFocus,
+    pub control_tab: ControlTab,
+    pub menu_state: MenuState,
+    pub show_metadata_modal: bool,
+    pub show_preview_modal: bool,
+    pub metadata_scroll: usize,
+    pub metadata_search: Option<String>,
+    pub zoom: ZoomLevel,
+    pub status_message: String,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        Self {
+            focus: PaneFocus::Filer,
+            control_tab: ControlTab::Params,
+            menu_state: MenuState::default(),
+            show_metadata_modal: false,
+            show_preview_modal: false,
+            metadata_scroll: 0,
+            metadata_search: None,
+            zoom: ZoomLevel::Fit,
+            status_message: "Ready".to_string(),
+        }
+    }
+}
+
+pub struct AppState {
+    pub running: bool,
+    pub source_path: Option<PathBuf>,
+    pub file_tree: filer::FileTree,
+    pub selected_file: Option<PathBuf>,
+    pub raw_image: Option<DynamicImage>,
+    pub preview_protocol: Option<ThreadProtocol>,
+    pub exif: Option<ExifInfo>,
+    pub metadata: Option<metadata_modal::Metadata>,
+    pub params: DevelopParams,
+    pub ui_state: UiState,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            running: true,
+            source_path: None,
+            file_tree: filer::FileTree::default(),
+            selected_file: None,
+            raw_image: None,
+            preview_protocol: None,
+            exif: None,
+            metadata: None,
+            params: DevelopParams::default(),
+            ui_state: UiState::default(),
+        }
+    }
+}
+
+pub struct App {
+    pub state: AppState,
+    event_stream: EventStream,
+    picker: Picker,
+    tx_resize: UnboundedSender<ResizeRequest>,
+    rx_resize: UnboundedReceiver<ResizeRequest>,
+    tx_develop: UnboundedSender<DevelopMessage>,
+    rx_develop: UnboundedReceiver<DevelopMessage>,
+}
+
+impl App {
+    pub fn new(
+        state: AppState,
+        picker: Picker,
+        tx_resize: UnboundedSender<ResizeRequest>,
+        rx_resize: UnboundedReceiver<ResizeRequest>,
+        tx_develop: UnboundedSender<DevelopMessage>,
+        rx_develop: UnboundedReceiver<DevelopMessage>,
+    ) -> Self {
+        Self {
+            state,
+            event_stream: EventStream::new(),
+            picker,
+            tx_resize,
+            rx_resize,
+            tx_develop,
+            rx_develop,
+        }
+    }
+
+    pub async fn run(mut self, mut terminal: DefaultTerminal) -> Result<()> {
+        if let Some(path) = self.state.selected_file.clone() {
+            self.handle_file_action(filer::FileAction::SelectFile(path));
+        }
+
+        while self.state.running {
+            terminal.draw(|f| ui::render(f, &mut self.state))?;
+
+            select! {
+                Some(event) = self.event_stream.next().fuse() => {
+                    self.handle_event(event?)
+                }
+                Some(request) = self.rx_resize.recv() => {
+                    self.handle_resize_request(request)?
+                }
+                Some(result) = self.rx_develop.recv() => {
+                    self.handle_develop_result(result)
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn handle_event(&mut self, event: Event) {
+        if let Event::Key(key) = event {
+            if key.kind != KeyEventKind::Press {
+                return;
+            }
+
+            if matches!(key.code, KeyCode::Char('q'))
+                || (matches!(key.code, KeyCode::Char('c'))
+                    && key.modifiers.contains(KeyModifiers::CONTROL))
+            {
+                self.state.running = false;
+                return;
+            }
+
+            match key.code {
+                KeyCode::Tab => {
+                    self.state.ui_state.focus = next_focus(self.state.ui_state.focus);
+                    return;
+                }
+                KeyCode::BackTab => {
+                    self.state.ui_state.focus = prev_focus(self.state.ui_state.focus);
+                    return;
+                }
+                KeyCode::F(1) => {
+                    self.state.ui_state.focus = PaneFocus::Menu;
+                    return;
+                }
+                KeyCode::Esc => {
+                    self.state.ui_state.show_metadata_modal = false;
+                    self.state.ui_state.show_preview_modal = false;
+                    self.state.ui_state.menu_state.open = false;
+                    self.state.ui_state.focus = PaneFocus::Preview;
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        if let Event::Key(key) = event {
+            if key.kind == KeyEventKind::Press {
+                match key.code {
+                    KeyCode::Char('m') => {
+                        let next = !self.state.ui_state.show_metadata_modal;
+                        self.state.ui_state.show_metadata_modal = next;
+                        if next {
+                            self.state.ui_state.show_preview_modal = false;
+                            self.state.ui_state.menu_state.open = false;
+                        }
+                        return;
+                    }
+                    KeyCode::Char('p') => {
+                        let next = !self.state.ui_state.show_preview_modal;
+                        self.state.ui_state.show_preview_modal = next;
+                        if next {
+                            self.state.ui_state.show_metadata_modal = false;
+                            self.state.ui_state.menu_state.open = false;
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if self.state.ui_state.show_metadata_modal {
+            metadata_modal::handle_event(&mut self.state, &event);
+            return;
+        }
+
+        match self.state.ui_state.focus {
+            PaneFocus::Menu => menu::handle_event(&mut self.state, &event),
+            PaneFocus::Filer => {
+                if let Some(action) = filer::handle_event(&mut self.state, &event) {
+                    self.handle_file_action(action);
+                }
+            }
+            PaneFocus::Preview => preview::handle_event(&mut self.state, &event),
+            PaneFocus::ControlPanel => control_panel::handle_event(&mut self.state, &event),
+        }
+    }
+
+    fn handle_resize_request(&mut self, request: ResizeRequest) -> Result<()> {
+        if let Some(protocol) = self.state.preview_protocol.as_mut() {
+            protocol.update_resized_protocol(request.resize_encode()?);
+        }
+        Ok(())
+    }
+
+    fn handle_develop_result(&mut self, result: DevelopMessage) {
+        match result {
+            DevelopMessage::Success(decoded) => {
+                let image = decoded.image;
+                self.state.exif = Some(decoded.exif);
+                self.state.metadata = Some(metadata_modal::Metadata {
+                    entries: decoded.metadata,
+                });
+                preview::set_preview_image(
+                    &mut self.state,
+                    image,
+                    &self.picker,
+                    self.tx_resize.clone(),
+                );
+                self.state.ui_state.status_message = "Ready".to_string();
+            }
+            DevelopMessage::Error(err) => {
+                self.state.ui_state.status_message = format!("Error: {}", err);
+            }
+        }
+    }
+
+    fn handle_file_action(&mut self, action: filer::FileAction) {
+        match action {
+            filer::FileAction::SelectFile(path) => {
+                self.state.selected_file = Some(path.clone());
+                self.state.ui_state.status_message = "Processing...".to_string();
+                let tx = self.tx_develop.clone();
+                tokio::spawn(async move {
+                    match decode::decode_async(path).await {
+                        Ok(result) => {
+                            let _ = tx.send(DevelopMessage::Success(result));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(DevelopMessage::Error(err.to_string()));
+                        }
+                    }
+                });
+            }
+        }
+    }
+}
+
+fn next_focus(current: PaneFocus) -> PaneFocus {
+    match current {
+        PaneFocus::Menu => PaneFocus::Filer,
+        PaneFocus::Filer => PaneFocus::Preview,
+        PaneFocus::Preview => PaneFocus::ControlPanel,
+        PaneFocus::ControlPanel => PaneFocus::Menu,
+    }
+}
+
+fn prev_focus(current: PaneFocus) -> PaneFocus {
+    match current {
+        PaneFocus::Menu => PaneFocus::ControlPanel,
+        PaneFocus::Filer => PaneFocus::Menu,
+        PaneFocus::Preview => PaneFocus::Filer,
+        PaneFocus::ControlPanel => PaneFocus::Preview,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_state_default_values_are_initialized() {
+        let app = AppState::default();
+        assert!(app.running);
+        assert!(app.source_path.is_none());
+        assert!(app.selected_file.is_none());
+        assert!(app.raw_image.is_none());
+        assert!(app.preview_protocol.is_none());
+        assert!(app.exif.is_none());
+        assert!(app.metadata.is_none());
+        assert_eq!(app.ui_state.focus, PaneFocus::Preview);
+        assert_eq!(app.ui_state.control_tab, ControlTab::Params);
+        assert_eq!(app.ui_state.zoom, ZoomLevel::Fit);
+        assert_eq!(app.ui_state.status_message, "Ready");
+        assert!(!app.ui_state.show_preview_modal);
+    }
+
+    #[test]
+    fn focus_moves_forward() {
+        assert_eq!(next_focus(PaneFocus::Menu), PaneFocus::Filer);
+        assert_eq!(next_focus(PaneFocus::Filer), PaneFocus::Preview);
+        assert_eq!(next_focus(PaneFocus::Preview), PaneFocus::ControlPanel);
+        assert_eq!(next_focus(PaneFocus::ControlPanel), PaneFocus::Menu);
+    }
+
+    #[test]
+    fn focus_moves_backward() {
+        assert_eq!(prev_focus(PaneFocus::Menu), PaneFocus::ControlPanel);
+        assert_eq!(prev_focus(PaneFocus::ControlPanel), PaneFocus::Preview);
+        assert_eq!(prev_focus(PaneFocus::Preview), PaneFocus::Filer);
+        assert_eq!(prev_focus(PaneFocus::Filer), PaneFocus::Menu);
+    }
+}

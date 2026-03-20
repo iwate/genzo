@@ -1,20 +1,26 @@
 use crate::app::{AppState, PaneFocus, ZoomLevel};
-use crossterm::event::Event;
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use image::DynamicImage;
 use ratatui::{
 	Frame,
 	layout::{Alignment, Constraint, Direction, Layout, Rect},
-	style::{Color, Style, Stylize},
+	style::{Color, Style},
 	symbols::border,
 	text::Line,
 	widgets::{Block, Borders, Clear, Paragraph},
 };
 use ratatui_image::{
-	FilterType, Resize, StatefulImage,
+	FilterType, Image, Resize, StatefulImage,
 	picker::Picker,
+	protocol::Protocol,
 	thread::{ResizeRequest, ThreadProtocol},
 };
+use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedSender;
+
+const ZOOM_STEP_PERCENT: u16 = 1;
+const MIN_ZOOM_PERCENT: u16 = 10;
+const MAX_ZOOM_PERCENT: u16 = 400;
 
 pub fn render(frame: &mut Frame, state: &mut AppState, area: Option<Rect>) {
 	let Some(area) = area else {
@@ -28,13 +34,13 @@ pub fn render(frame: &mut Frame, state: &mut AppState, area: Option<Rect>) {
 	};
 
 	let block = Block::default()
-		// .title(Line::from(format!(" Preview ({}) ", zoom_label(state)).bold()).centered())
 		.borders(Borders::ALL)
 		.border_set(border::THICK)
 		.border_style(Style::default().fg(border_color));
 
 	let inner = block.inner(area);
 	let content_area = image_content_area(inner);
+	state.ui_state.preview_content_area = Some(content_area);
 	frame.render_widget(block, area);
 
 	if state.ui_state.status_message == "Processing..." {
@@ -46,8 +52,29 @@ pub fn render(frame: &mut Frame, state: &mut AppState, area: Option<Rect>) {
 	}
 
 	if let Some(protocol) = state.preview_protocol.as_mut() {
-		let resize = Resize::Fit(Some(FilterType::Triangle));
-		let render_area = fitted_render_area(protocol, resize.clone(), content_area);
+		if let (Some(image), Some((font_w, font_h))) = (&state.raw_image, state.font_size) {
+			let container_px_w = (content_area.width as u32).saturating_mul(font_w as u32);
+			let container_px_h = (content_area.height as u32).saturating_mul(font_h as u32);
+			let img_w = image.width().max(1);
+			let img_h = image.height().max(1);
+			let width_ratio = (container_px_w.saturating_mul(100)) / img_w;
+			let height_ratio = (container_px_h.saturating_mul(100)) / img_h;
+			let actual_ratio = width_ratio.min(height_ratio).max(MIN_ZOOM_PERCENT as u32) as u16;
+			state.ui_state.fit_zoom_ratio = Some(actual_ratio);
+		}
+
+		let fit_ratio = state.ui_state.fit_zoom_ratio.unwrap_or(100);
+		let zoom = zoom_percent(&state.ui_state.zoom, state.ui_state.fit_zoom_ratio);
+		if zoom > fit_ratio {
+			if let Some(cache) = &state.zoom_protocol_cache {
+				frame.render_widget(Image::new(&cache.protocol), content_area);
+				return;
+			}
+			// No cache yet: fall through to stateful fit view while compute is in flight
+		}
+
+		let resize = resize_mode(state.ui_state.zoom, fit_ratio);
+		let render_area = zoomed_render_area(protocol, resize.clone(), content_area, zoom, fit_ratio);
 		frame.render_stateful_widget(StatefulImage::new().resize(resize), render_area, protocol);
 	} else {
 		let text = Line::from("No image loaded\nOpen a file to preview");
@@ -55,10 +82,53 @@ pub fn render(frame: &mut Frame, state: &mut AppState, area: Option<Rect>) {
 	}
 }
 
-fn zoom_label(state: &AppState) -> &'static str {
-	match state.ui_state.zoom {
-		ZoomLevel::Fit => "Fit",
+fn zoom_percent(zoom: &ZoomLevel, fit_zoom_ratio: Option<u16>) -> u16 {
+	match zoom {
+		ZoomLevel::Fit => fit_zoom_ratio.unwrap_or(100),
+		ZoomLevel::Percent(percent) => *percent,
 	}
+}
+
+fn resize_mode(zoom: ZoomLevel, fit_ratio: u16) -> Resize {
+	match zoom {
+		ZoomLevel::Fit => Resize::Fit(Some(FilterType::Triangle)),
+		ZoomLevel::Percent(percent) if percent > fit_ratio => Resize::Scale(Some(FilterType::Triangle)),
+		ZoomLevel::Percent(_) => Resize::Scale(Some(FilterType::Triangle)),
+	}
+}
+
+/// Builds a zoomed and cropped [`Protocol`] for the given zoom level.
+/// This is the CPU-intensive part, intended to be called from a background thread.
+pub fn build_zoom_protocol(
+	image: &DynamicImage,
+	picker: &Picker,
+	content_area: Rect,
+	zoom_percent: u16,
+	font_w: u16,
+	font_h: u16,
+) -> Option<Protocol> {
+	if zoom_percent == 0 {
+		return None;
+	}
+
+	let container_px_w = (content_area.width as u32).saturating_mul(font_w as u32).max(1);
+	let container_px_h = (content_area.height as u32).saturating_mul(font_h as u32).max(1);
+	let img_w = image.width().max(1);
+	let img_h = image.height().max(1);
+
+	// For zoom Z%, display source rect (0,0, W*100/Z, H*100/Z), then scale to viewport.
+	let source_w = ((container_px_w as u64).saturating_mul(100) / zoom_percent as u64)
+		.max(1)
+		.min(img_w as u64) as u32;
+	let source_h = ((container_px_h as u64).saturating_mul(100) / zoom_percent as u64)
+		.max(1)
+		.min(img_h as u64) as u32;
+
+	let cropped = image.crop_imm(0, 0, source_w, source_h);
+	let scaled = cropped.resize_exact(container_px_w, container_px_h, FilterType::Triangle);
+	picker
+		.new_protocol(scaled, content_area, Resize::Fit(Some(FilterType::Triangle)))
+		.ok()
 }
 
 pub fn render_modal(frame: &mut Frame, state: &mut AppState, full_area: Rect) {
@@ -67,17 +137,98 @@ pub fn render_modal(frame: &mut Frame, state: &mut AppState, full_area: Rect) {
 	render(frame, state, Some(area));
 }
 
-pub fn handle_event(_state: &mut AppState, _event: &Event) {}
+pub fn handle_event(state: &mut AppState, event: &Event) {
+	let _ = handle_zoom_shortcut(state, event);
+}
+
+pub fn handle_zoom_shortcut(state: &mut AppState, event: &Event) -> bool {
+	match event {
+		Event::Key(key)
+			if key.kind == KeyEventKind::Press
+				&& state.ui_state.focus == PaneFocus::Preview =>
+		{
+			match key.code {
+				KeyCode::Char('+') | KeyCode::Char('=') => {
+					zoom_in(state);
+					return true;
+				}
+				KeyCode::Char('-') => {
+					zoom_out(state);
+					return true;
+				}
+				KeyCode::Char('0') => {
+					zoom_fit(state);
+					return true;
+				}
+				_ => {}
+			}
+		}
+		Event::Mouse(mouse)
+			if mouse.modifiers.contains(KeyModifiers::CONTROL)
+				|| state.ui_state.focus == PaneFocus::Preview =>
+		{
+			match mouse.kind {
+				MouseEventKind::ScrollUp => {
+					zoom_in(state);
+					return true;
+				}
+				MouseEventKind::ScrollDown => {
+					zoom_out(state);
+					return true;
+				}
+				_ => {}
+			}
+		}
+		_ => {}
+	}
+
+	false
+}
+
+pub fn zoom_in(state: &mut AppState) {
+	let current = match state.ui_state.zoom {
+		ZoomLevel::Fit => state.ui_state.fit_zoom_ratio.unwrap_or(100),
+		ZoomLevel::Percent(p) => p,
+	};
+	let next = current
+		.saturating_add(ZOOM_STEP_PERCENT)
+		.min(MAX_ZOOM_PERCENT);
+	state.ui_state.zoom = ZoomLevel::Percent(next);
+	state.ui_state.status_message = format!("Zoom: {}%", next);
+}
+
+pub fn zoom_out(state: &mut AppState) {
+	let current = match state.ui_state.zoom {
+		ZoomLevel::Fit => state.ui_state.fit_zoom_ratio.unwrap_or(100),
+		ZoomLevel::Percent(p) => p,
+	};
+	let next = current.saturating_sub(ZOOM_STEP_PERCENT).max(MIN_ZOOM_PERCENT);
+	let fit_ratio = state.ui_state.fit_zoom_ratio.unwrap_or(100);
+	if next <= fit_ratio {
+		state.ui_state.zoom = ZoomLevel::Fit;
+		state.ui_state.status_message = "Zoom: Fit".to_string();
+	} else {
+		state.ui_state.zoom = ZoomLevel::Percent(next);
+		state.ui_state.status_message = format!("Zoom: {}%", next);
+	}
+}
+
+pub fn zoom_fit(state: &mut AppState) {
+	state.ui_state.zoom = ZoomLevel::Fit;
+	// Keep fit_zoom_ratio for next zoom operation
+	state.ui_state.status_message = "Zoom: Fit".to_string();
+}
 
 pub fn set_preview_image(
 	state: &mut AppState,
-	image: DynamicImage,
+	image: Arc<DynamicImage>,
 	picker: &Picker,
 	tx: UnboundedSender<ResizeRequest>,
 ) {
-	let protocol = picker.new_resize_protocol(image.clone());
+	let protocol = picker.new_resize_protocol((*image).clone());
 	state.preview_protocol = Some(ThreadProtocol::new(tx, Some(protocol)));
 	state.raw_image = Some(image);
+	state.zoom_protocol_cache = None;
 }
 
 fn centered_modal_rect(width_percent: u16, height_percent: u16, area: Rect) -> Rect {
@@ -115,18 +266,32 @@ fn image_content_area(inner: Rect) -> Rect {
 	}
 }
 
-fn fitted_render_area(protocol: &ThreadProtocol, resize: Resize, container: Rect) -> Rect {
+fn zoomed_render_area(
+	protocol: &ThreadProtocol,
+	resize: Resize,
+	container: Rect,
+	zoom_percent: u16,
+	fit_ratio: u16,
+) -> Rect {
 	let fitted = protocol.size_for(resize, container).unwrap_or(container);
-	let width = fitted.width.min(container.width);
-	let height = fitted.height.min(container.height);
-	let x = container.x + (container.width.saturating_sub(width)) / 2 - 2;
-	let y = container.y + (container.height.saturating_sub(height)) / 2;
-	Rect {
-		x,
-		y,
-		width,
-		height,
-	}
+	let scale_percent = if fit_ratio == 0 {
+		100
+	} else {
+		((zoom_percent as u32).saturating_mul(100) / fit_ratio as u32) as u16
+	};
+	let scaled = scaled_rect(fitted, scale_percent);
+
+	let width = scaled.width.max(1).min(container.width.max(1));
+	let height = scaled.height.max(1).min(container.height.max(1));
+	let x = container.x.saturating_add(container.width.saturating_sub(width) / 2);
+	let y = container.y.saturating_add(container.height.saturating_sub(height) / 2);
+	Rect::new(x, y, width, height)
+}
+
+fn scaled_rect(rect: Rect, percent: u16) -> Rect {
+	let width = ((rect.width as u32 * percent as u32) / 100).max(1) as u16;
+	let height = ((rect.height as u32 * percent as u32) / 100).max(1) as u16;
+	Rect::new(rect.x, rect.y, width, height)
 }
 
 #[cfg(test)]
@@ -163,6 +328,21 @@ mod tests {
 		assert_eq!(centered.y, 10);
 		assert_eq!(centered.width, 24);
 		assert_eq!(centered.height, 10);
+	}
+
+	#[test]
+	fn zoom_fit_resets_zoom_level() {
+		let mut state = AppState::default();
+		state.ui_state.zoom = ZoomLevel::Percent(130);
+		zoom_fit(&mut state);
+		assert_eq!(state.ui_state.zoom, ZoomLevel::Fit);
+	}
+
+	#[test]
+	fn zoom_in_from_fit_moves_to_110_percent() {
+		let mut state = AppState::default();
+		zoom_in(&mut state);
+		assert_eq!(state.ui_state.zoom, ZoomLevel::Percent(110));
 	}
 
 	fn centered_in(container: Rect, fitted: Rect) -> Rect {

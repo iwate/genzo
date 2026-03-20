@@ -6,11 +6,14 @@ use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
 use futures::{FutureExt, StreamExt};
 use image::DynamicImage;
 use ratatui::DefaultTerminal;
+use ratatui::layout::Rect;
 use ratatui_image::{
     picker::Picker,
+    protocol::Protocol,
     thread::{ResizeRequest, ThreadProtocol},
 };
 use std::path::PathBuf;
+use std::sync::Arc;
 use tokio::{
     select,
     sync::mpsc::{UnboundedReceiver, UnboundedSender},
@@ -39,6 +42,13 @@ pub enum ControlTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZoomLevel {
     Fit,
+    Percent(u16),
+}
+
+pub struct ZoomProtocolCache {
+    pub zoom_percent: u16,
+    pub content_area: Rect,
+    pub protocol: Protocol,
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +61,8 @@ pub struct UiState {
     pub metadata_scroll: usize,
     pub metadata_search: Option<String>,
     pub zoom: ZoomLevel,
+    pub fit_zoom_ratio: Option<u16>,
+    pub preview_content_area: Option<Rect>,
     pub status_message: String,
 }
 
@@ -65,6 +77,8 @@ impl Default for UiState {
             metadata_scroll: 0,
             metadata_search: None,
             zoom: ZoomLevel::Fit,
+            fit_zoom_ratio: None,
+            preview_content_area: None,
             status_message: "Ready".to_string(),
         }
     }
@@ -75,7 +89,10 @@ pub struct AppState {
     pub source_path: Option<PathBuf>,
     pub file_tree: filer::FileTree,
     pub selected_file: Option<PathBuf>,
-    pub raw_image: Option<DynamicImage>,
+    pub picker: Option<Picker>,
+    pub font_size: Option<(u16, u16)>,
+    pub raw_image: Option<Arc<DynamicImage>>,
+    pub zoom_protocol_cache: Option<ZoomProtocolCache>,
     pub preview_protocol: Option<ThreadProtocol>,
     pub exif: Option<ExifInfo>,
     pub metadata: Option<metadata_modal::Metadata>,
@@ -90,7 +107,10 @@ impl Default for AppState {
             source_path: None,
             file_tree: filer::FileTree::default(),
             selected_file: None,
+            picker: None,
+            font_size: None,
             raw_image: None,
+            zoom_protocol_cache: None,
             preview_protocol: None,
             exif: None,
             metadata: None,
@@ -108,17 +128,24 @@ pub struct App {
     rx_resize: UnboundedReceiver<ResizeRequest>,
     tx_develop: UnboundedSender<DevelopMessage>,
     rx_develop: UnboundedReceiver<DevelopMessage>,
+    zoom_task_abort: Option<tokio::task::AbortHandle>,
+    tx_zoom: UnboundedSender<ZoomProtocolCache>,
+    rx_zoom: UnboundedReceiver<ZoomProtocolCache>,
 }
 
 impl App {
     pub fn new(
-        state: AppState,
+        mut state: AppState,
         picker: Picker,
         tx_resize: UnboundedSender<ResizeRequest>,
         rx_resize: UnboundedReceiver<ResizeRequest>,
         tx_develop: UnboundedSender<DevelopMessage>,
         rx_develop: UnboundedReceiver<DevelopMessage>,
+        tx_zoom: UnboundedSender<ZoomProtocolCache>,
+        rx_zoom: UnboundedReceiver<ZoomProtocolCache>,
     ) -> Self {
+        state.picker = Some(picker.clone());
+        state.font_size = Some(picker.font_size());
         Self {
             state,
             event_stream: EventStream::new(),
@@ -127,6 +154,9 @@ impl App {
             rx_resize,
             tx_develop,
             rx_develop,
+            zoom_task_abort: None,
+            tx_zoom,
+            rx_zoom,
         }
     }
 
@@ -137,6 +167,7 @@ impl App {
 
         while self.state.running {
             terminal.draw(|f| ui::render(f, &mut self.state))?;
+            self.maybe_trigger_zoom_compute();
 
             select! {
                 Some(event) = self.event_stream.next().fuse() => {
@@ -147,6 +178,9 @@ impl App {
                 }
                 Some(result) = self.rx_develop.recv() => {
                     self.handle_develop_result(result)
+                }
+                Some(cache) = self.rx_zoom.recv() => {
+                    self.state.zoom_protocol_cache = Some(cache);
                 }
             }
         }
@@ -245,7 +279,10 @@ impl App {
     fn handle_develop_result(&mut self, result: DevelopMessage) {
         match result {
             DevelopMessage::Success(decoded) => {
-                let image = decoded.image;
+                if let Some(handle) = self.zoom_task_abort.take() {
+                    handle.abort();
+                }
+                let image = Arc::new(decoded.image);
                 self.state.exif = Some(decoded.exif);
                 self.state.metadata = Some(metadata_modal::Metadata {
                     entries: decoded.metadata,
@@ -262,6 +299,66 @@ impl App {
                 self.state.ui_state.status_message = format!("Error: {}", err);
             }
         }
+    }
+
+    fn maybe_trigger_zoom_compute(&mut self) {
+        let zoom = match self.state.ui_state.zoom {
+            ZoomLevel::Fit => return,
+            ZoomLevel::Percent(p) => p,
+        };
+        let fit_ratio = self.state.ui_state.fit_zoom_ratio.unwrap_or(100);
+        if zoom <= fit_ratio {
+            return;
+        }
+        let content_area = match self.state.ui_state.preview_content_area {
+            Some(a) => a,
+            None => return,
+        };
+        if let Some(cache) = &self.state.zoom_protocol_cache {
+            if cache.zoom_percent == zoom && cache.content_area == content_area {
+                return;
+            }
+        }
+        self.trigger_zoom_compute(zoom, content_area);
+    }
+
+    fn trigger_zoom_compute(&mut self, zoom_percent: u16, content_area: Rect) {
+        let Some(raw_image) = &self.state.raw_image else {
+            return;
+        };
+        let Some(picker) = &self.state.picker else {
+            return;
+        };
+        let Some((font_w, font_h)) = self.state.font_size else {
+            return;
+        };
+        if let Some(handle) = self.zoom_task_abort.take() {
+            handle.abort();
+        }
+        let image = Arc::clone(raw_image);
+        let picker = picker.clone();
+        let tx = self.tx_zoom.clone();
+        let join = tokio::spawn(async move {
+            let result = tokio::task::spawn_blocking(move || {
+                preview::build_zoom_protocol(
+                    &image,
+                    &picker,
+                    content_area,
+                    zoom_percent,
+                    font_w,
+                    font_h,
+                )
+            })
+            .await;
+            if let Ok(Some(protocol)) = result {
+                let _ = tx.send(ZoomProtocolCache {
+                    zoom_percent,
+                    content_area,
+                    protocol,
+                });
+            }
+        });
+        self.zoom_task_abort = Some(join.abort_handle());
     }
 
     fn handle_file_action(&mut self, action: filer::FileAction) {

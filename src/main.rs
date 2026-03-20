@@ -2,10 +2,11 @@ mod app;
 mod develop;
 mod ui;
 
-use app::{App, AppState};
+use app::{App, AppState, ZoomProtocolCache};
 use color_eyre::eyre::Result;
+use crossterm::{event::{DisableMouseCapture, EnableMouseCapture}, execute};
 use ratatui_image::{picker::Picker, thread::ResizeRequest};
-use std::{env, path::{Path, PathBuf}};
+use std::{env, io::stdout, path::{Path, PathBuf}};
 use tokio::sync::mpsc::unbounded_channel;
 
 #[tokio::main]
@@ -18,11 +19,14 @@ async fn main() -> Result<()> {
     let picker = Picker::from_query_stdio()?;
     let (tx_resize, rx_resize) = unbounded_channel::<ResizeRequest>();
     let (tx_develop, rx_develop) = unbounded_channel::<app::DevelopMessage>();
-    let app = App::new(state, picker, tx_resize, rx_resize, tx_develop, rx_develop);
+    let (tx_zoom, rx_zoom) = unbounded_channel::<ZoomProtocolCache>();
+    let app = App::new(state, picker, tx_resize, rx_resize, tx_develop, rx_develop, tx_zoom, rx_zoom);
 
+    execute!(stdout(), EnableMouseCapture)?;
     let terminal = ratatui::init();
     let result = app.run(terminal).await;
     ratatui::restore();
+    let _ = execute!(stdout(), DisableMouseCapture);
     result
 }
 

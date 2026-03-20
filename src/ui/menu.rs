@@ -1,4 +1,5 @@
 use crate::app::{AppState, PaneFocus};
+use crate::ui::preview;
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::{
     Frame,
@@ -161,6 +162,9 @@ struct MenuItemSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuAction {
     Quit,
+    ZoomIn,
+    ZoomOut,
+    ZoomFit,
     Preview,
     Metadata,
 }
@@ -174,9 +178,9 @@ fn current_menu_items(menu: usize) -> Option<Vec<MenuItemSpec>> {
             MenuItemSpec { label: "Quit", enabled: true, action: Some(MenuAction::Quit) },
         ]),
         2 => Some(vec![
-            MenuItemSpec { label: "Zoom In", enabled: false, action: None },
-            MenuItemSpec { label: "Zoom Out", enabled: false, action: None },
-            MenuItemSpec { label: "Fit to Pane", enabled: false, action: None },
+            MenuItemSpec { label: "Zoom In", enabled: true, action: Some(MenuAction::ZoomIn) },
+            MenuItemSpec { label: "Zoom Out", enabled: true, action: Some(MenuAction::ZoomOut) },
+            MenuItemSpec { label: "Fit to Pane", enabled: true, action: Some(MenuAction::ZoomFit) },
             MenuItemSpec { label: "Preview", enabled: true, action: Some(MenuAction::Preview) },
             MenuItemSpec { label: "Metadata", enabled: true, action: Some(MenuAction::Metadata) },
         ]),
@@ -199,6 +203,9 @@ fn apply_selected_action(state: &mut AppState) {
 
     match item.action {
         Some(MenuAction::Quit) => state.running = false,
+        Some(MenuAction::ZoomIn) => preview::zoom_in(state),
+        Some(MenuAction::ZoomOut) => preview::zoom_out(state),
+        Some(MenuAction::ZoomFit) => preview::zoom_fit(state),
         Some(MenuAction::Preview) => {
             state.ui_state.show_preview_modal = true;
             state.ui_state.show_metadata_modal = false;

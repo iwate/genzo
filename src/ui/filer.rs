@@ -69,7 +69,7 @@ pub fn render(frame: &mut Frame, state: &AppState, area: Rect) {
         .enumerate()
     {
         let idx = tree.scroll_offset + i;
-        let prefix = if item.is_dir { "[D] " } else { "    " };
+        let prefix = if item.is_dir { "   " } else { "    " };
         let label = format!("{}{}", prefix, item.name);
 
         let mut style = if item.is_supported || item.is_dir {

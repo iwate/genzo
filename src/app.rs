@@ -48,6 +48,7 @@ pub enum ZoomLevel {
 pub struct ZoomProtocolCache {
     pub zoom_percent: u16,
     pub content_area: Rect,
+    pub anchor_permille: (u16, u16),
     pub protocol: Protocol,
 }
 
@@ -63,6 +64,7 @@ pub struct UiState {
     pub zoom: ZoomLevel,
     pub fit_zoom_ratio: Option<u16>,
     pub preview_content_area: Option<Rect>,
+    pub preview_zoom_anchor_permille: (u16, u16),
     pub status_message: String,
 }
 
@@ -79,6 +81,7 @@ impl Default for UiState {
             zoom: ZoomLevel::Fit,
             fit_zoom_ratio: None,
             preview_content_area: None,
+            preview_zoom_anchor_permille: (500, 500),
             status_message: "Ready".to_string(),
         }
     }
@@ -315,14 +318,22 @@ impl App {
             None => return,
         };
         if let Some(cache) = &self.state.zoom_protocol_cache {
-            if cache.zoom_percent == zoom && cache.content_area == content_area {
+            if cache.zoom_percent == zoom
+                && cache.content_area == content_area
+                && cache.anchor_permille == self.state.ui_state.preview_zoom_anchor_permille
+            {
                 return;
             }
         }
-        self.trigger_zoom_compute(zoom, content_area);
+        self.trigger_zoom_compute(zoom, content_area, self.state.ui_state.preview_zoom_anchor_permille);
     }
 
-    fn trigger_zoom_compute(&mut self, zoom_percent: u16, content_area: Rect) {
+    fn trigger_zoom_compute(
+        &mut self,
+        zoom_percent: u16,
+        content_area: Rect,
+        anchor_permille: (u16, u16),
+    ) {
         let Some(raw_image) = &self.state.raw_image else {
             return;
         };
@@ -347,6 +358,7 @@ impl App {
                     zoom_percent,
                     font_w,
                     font_h,
+                    anchor_permille,
                 )
             })
             .await;
@@ -354,6 +366,7 @@ impl App {
                 let _ = tx.send(ZoomProtocolCache {
                     zoom_percent,
                     content_area,
+                    anchor_permille,
                     protocol,
                 });
             }

@@ -1,5 +1,5 @@
 use crate::app::{AppState, PaneFocus, ZoomLevel};
-use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use image::DynamicImage;
 use ratatui::{
 	Frame,
@@ -106,6 +106,7 @@ pub fn build_zoom_protocol(
 	zoom_percent: u16,
 	font_w: u16,
 	font_h: u16,
+	anchor_permille: (u16, u16),
 ) -> Option<Protocol> {
 	if zoom_percent == 0 {
 		return None;
@@ -116,15 +117,16 @@ pub fn build_zoom_protocol(
 	let img_w = image.width().max(1);
 	let img_h = image.height().max(1);
 
-	// For zoom Z%, display source rect (0,0, W*100/Z, H*100/Z), then scale to viewport.
-	let source_w = ((container_px_w as u64).saturating_mul(100) / zoom_percent as u64)
-		.max(1)
-		.min(img_w as u64) as u32;
-	let source_h = ((container_px_h as u64).saturating_mul(100) / zoom_percent as u64)
-		.max(1)
-		.min(img_h as u64) as u32;
+	let (source_x, source_y, source_w, source_h) = zoom_source_rect(
+		img_w,
+		img_h,
+		container_px_w,
+		container_px_h,
+		zoom_percent,
+		anchor_permille,
+	);
 
-	let cropped = image.crop_imm(0, 0, source_w, source_h);
+	let cropped = image.crop_imm(source_x, source_y, source_w, source_h);
 	let scaled = cropped.resize_exact(container_px_w, container_px_h, FilterType::Triangle);
 	picker
 		.new_protocol(scaled, content_area, Resize::Fit(Some(FilterType::Triangle)))
@@ -169,10 +171,12 @@ pub fn handle_zoom_shortcut(state: &mut AppState, event: &Event) -> bool {
 		{
 			match mouse.kind {
 				MouseEventKind::ScrollUp => {
+					update_zoom_anchor_from_mouse(state, mouse);
 					zoom_in(state);
 					return true;
 				}
 				MouseEventKind::ScrollDown => {
+					update_zoom_anchor_from_mouse(state, mouse);
 					zoom_out(state);
 					return true;
 				}
@@ -294,6 +298,65 @@ fn scaled_rect(rect: Rect, percent: u16) -> Rect {
 	Rect::new(rect.x, rect.y, width, height)
 }
 
+fn update_zoom_anchor_from_mouse(state: &mut AppState, mouse: &MouseEvent) {
+	let Some(area) = state.ui_state.preview_content_area else {
+		return;
+	};
+	if area.width == 0 || area.height == 0 {
+		return;
+	}
+
+	let mouse_x = mouse.column;
+	let mouse_y = mouse.row;
+	let in_x = mouse_x >= area.x && mouse_x < area.x.saturating_add(area.width);
+	let in_y = mouse_y >= area.y && mouse_y < area.y.saturating_add(area.height);
+	if !in_x || !in_y {
+		return;
+	}
+
+	let rel_x = mouse_x.saturating_sub(area.x).min(area.width.saturating_sub(1));
+	let rel_y = mouse_y.saturating_sub(area.y).min(area.height.saturating_sub(1));
+	let x_permille = if area.width <= 1 {
+		500
+	} else {
+		(rel_x as u32 * 1000 / area.width.saturating_sub(1) as u32) as u16
+	};
+	let y_permille = if area.height <= 1 {
+		500
+	} else {
+		(rel_y as u32 * 1000 / area.height.saturating_sub(1) as u32) as u16
+	};
+	state.ui_state.preview_zoom_anchor_permille = (x_permille.min(1000), y_permille.min(1000));
+}
+
+fn zoom_source_rect(
+	img_w: u32,
+	img_h: u32,
+	container_px_w: u32,
+	container_px_h: u32,
+	zoom_percent: u16,
+	anchor_permille: (u16, u16),
+) -> (u32, u32, u32, u32) {
+	let source_w = ((container_px_w as u64).saturating_mul(100) / zoom_percent as u64)
+		.max(1)
+		.min(img_w as u64) as u32;
+	let source_h = ((container_px_h as u64).saturating_mul(100) / zoom_percent as u64)
+		.max(1)
+		.min(img_h as u64) as u32;
+
+	let anchor_x = anchor_permille.0.min(1000) as u64;
+	let anchor_y = anchor_permille.1.min(1000) as u64;
+	let center_x = ((img_w.saturating_sub(1)) as u64 * anchor_x / 1000) as u32;
+	let center_y = ((img_h.saturating_sub(1)) as u64 * anchor_y / 1000) as u32;
+
+	let max_x = img_w.saturating_sub(source_w);
+	let max_y = img_h.saturating_sub(source_h);
+	let source_x = center_x.saturating_sub(source_w / 2).min(max_x);
+	let source_y = center_y.saturating_sub(source_h / 2).min(max_y);
+
+	(source_x, source_y, source_w, source_h)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -343,6 +406,24 @@ mod tests {
 		let mut state = AppState::default();
 		zoom_in(&mut state);
 		assert_eq!(state.ui_state.zoom, ZoomLevel::Percent(110));
+	}
+
+	#[test]
+	fn zoom_source_rect_is_centered_around_anchor() {
+		let (x, y, w, h) = zoom_source_rect(4000, 2000, 2000, 1000, 200, (500, 500));
+		assert_eq!(w, 1000);
+		assert_eq!(h, 500);
+		assert_eq!(x, 1500);
+		assert_eq!(y, 750);
+	}
+
+	#[test]
+	fn zoom_source_rect_is_clamped_on_edges() {
+		let (x, y, w, h) = zoom_source_rect(1000, 800, 600, 400, 200, (0, 1000));
+		assert_eq!(w, 300);
+		assert_eq!(h, 200);
+		assert_eq!(x, 0);
+		assert_eq!(y, 600);
 	}
 
 	fn centered_in(container: Rect, fitted: Rect) -> Rect {

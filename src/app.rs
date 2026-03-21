@@ -63,6 +63,7 @@ pub struct UiState {
     pub metadata_search: Option<String>,
     pub zoom: ZoomLevel,
     pub fit_zoom_ratio: Option<u16>,
+    pub filer_area: Option<Rect>,
     pub preview_content_area: Option<Rect>,
     pub preview_zoom_anchor_permille: (u16, u16),
     pub status_message: String,
@@ -80,6 +81,7 @@ impl Default for UiState {
             metadata_search: None,
             zoom: ZoomLevel::Fit,
             fit_zoom_ratio: None,
+            filer_area: None,
             preview_content_area: None,
             preview_zoom_anchor_permille: (500, 500),
             status_message: "Ready".to_string(),
@@ -90,6 +92,7 @@ impl Default for UiState {
 pub struct AppState {
     pub running: bool,
     pub source_path: Option<PathBuf>,
+    pub opened_root: PathBuf,
     pub file_tree: filer::FileTree,
     pub selected_file: Option<PathBuf>,
     pub picker: Option<Picker>,
@@ -105,9 +108,11 @@ pub struct AppState {
 
 impl Default for AppState {
     fn default() -> Self {
+        let default_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         Self {
             running: true,
             source_path: None,
+            opened_root: default_root.clone(),
             file_tree: filer::FileTree::default(),
             selected_file: None,
             picker: None,
@@ -167,6 +172,10 @@ impl App {
         if let Some(path) = self.state.selected_file.clone() {
             self.handle_file_action(filer::FileAction::SelectFile(path));
         }
+        // Re-initialize filer at opened root to ensure correct state after late binding
+        let opened_root = self.state.opened_root.clone();
+        let skip_parent = self.state.file_tree.root == opened_root;
+        self.state.file_tree.items = filer::scan_directory(&self.state.file_tree.root, skip_parent);
 
         while self.state.running {
             terminal.draw(|f| ui::render(f, &mut self.state))?;
@@ -376,6 +385,14 @@ impl App {
 
     fn handle_file_action(&mut self, action: filer::FileAction) {
         match action {
+            filer::FileAction::EnterDirectory(path) => {
+                self.state.source_path = Some(path.clone());
+                self.state.file_tree.root = path.clone();
+                let skip_parent = path == self.state.opened_root;
+                self.state.file_tree.items = filer::scan_directory(&path, skip_parent);
+                self.state.file_tree.selected = 0;
+                self.state.file_tree.scroll_offset = 0;
+            }
             filer::FileAction::SelectFile(path) => {
                 self.state.selected_file = Some(path.clone());
                 self.state.ui_state.status_message = "Processing...".to_string();
@@ -432,6 +449,7 @@ mod tests {
         assert_eq!(app.ui_state.zoom, ZoomLevel::Fit);
         assert_eq!(app.ui_state.status_message, "Ready");
         assert!(!app.ui_state.show_preview_modal);
+        assert!(!app.opened_root.as_os_str().is_empty());
     }
 
     #[test]

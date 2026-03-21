@@ -38,16 +38,18 @@ fn apply_cli_arg(state: &mut AppState, source: Option<PathBuf>) {
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| PathBuf::from("."));
             state.source_path = Some(path.clone());
+            state.opened_root = root.clone();
             state.file_tree.root = root.clone();
-            state.file_tree.items = ui::filer::scan_directory(&root);
+            state.file_tree.items = ui::filer::scan_directory(&root, true);
             state.file_tree.selected = find_item_index(&state.file_tree.items, &path).unwrap_or(0);
             state.file_tree.scroll_offset = 0;
             state.selected_file = Some(path);
         }
         Some(path) if path.is_dir() => {
             state.source_path = Some(path.clone());
+            state.opened_root = path.clone();
             state.file_tree.root = path.clone();
-            state.file_tree.items = ui::filer::scan_directory(&path);
+            state.file_tree.items = ui::filer::scan_directory(&path, true);
             state.file_tree.selected = 0;
             state.file_tree.scroll_offset = 0;
             state.selected_file = None;
@@ -57,8 +59,9 @@ fn apply_cli_arg(state: &mut AppState, source: Option<PathBuf>) {
         }
         None => {
             let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            state.opened_root = root.clone();
             state.file_tree.root = root.clone();
-            state.file_tree.items = ui::filer::scan_directory(&root);
+            state.file_tree.items = ui::filer::scan_directory(&root, true);
             state.file_tree.selected = 0;
             state.file_tree.scroll_offset = 0;
         }

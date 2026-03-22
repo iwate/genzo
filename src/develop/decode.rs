@@ -15,10 +15,8 @@ use time::OffsetDateTime;
 mod ffi {
     use super::{c_char, c_float, c_int, c_uint};
 
-    #[repr(C)]
-    pub struct libraw_data_t {
-        _private: [u8; 0],
-    }
+    #[allow(non_camel_case_types)]
+    pub type libraw_data_t = crate::develop::bindings::libraw_data_t;
 
     #[repr(C)]
     pub struct libraw_processed_image_t {
@@ -89,6 +87,10 @@ pub struct DecodeResult {
     pub image: DynamicImage,
     pub exif: ExifInfo,
     pub metadata: Vec<MetadataEntry>,
+    pub exposure: f64,
+    pub highlight_recovery: i32,
+    pub white_balance: [f32; 4],
+    pub noise_reduction: u32,
 }
 
 struct LibRawHandle {
@@ -128,6 +130,7 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
 
     check_libraw_error(unsafe { ffi::libraw_open_file(handle.as_ptr(), c_path.as_ptr()) })?;
     check_libraw_error(unsafe { ffi::libraw_unpack(handle.as_ptr()) })?;
+    configure_postprocess_params(handle.as_ptr());
     check_libraw_error(unsafe { ffi::libraw_dcraw_process(handle.as_ptr()) })?;
 
     let mut errc = 0;
@@ -141,13 +144,46 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
     unsafe { ffi::libraw_dcraw_clear_mem(processed) };
 
     let exif = extract_exif(handle.as_ptr());
+    let (exposure, highlight_recovery, white_balance, noise_reduction) =
+        extract_auto_adjust(handle.as_ptr());
     let metadata = extract_metadata(path).unwrap_or_default();
 
     Ok(DecodeResult {
         image,
         exif,
         metadata,
+        exposure,
+        highlight_recovery,
+        white_balance,
+        noise_reduction,
     })
+}
+
+fn extract_auto_adjust(ptr: *mut ffi::libraw_data_t) -> (f64, i32, [f32; 4], u32) {
+    let data = unsafe { &*ptr };
+    let params = &data.params;
+
+    let exposure = if params.exp_correc != 0 && params.exp_shift > 0.0 {
+        (params.exp_shift as f64).log2()
+    } else {
+        0.0
+    };
+
+    (
+        exposure,
+        params.highlight,
+        data.color.pre_mul,
+        params.threshold.max(0.0).round() as u32,
+    )
+}
+
+fn configure_postprocess_params(ptr: *mut ffi::libraw_data_t) {
+    let data = unsafe { &mut *ptr };
+
+    // Keep LibRaw from applying automatic brightness so later LUT controls are single-source.
+    data.params.no_auto_bright = 1;
+    // Neutral bright multiplier to avoid additional brightness scaling in LibRaw.
+    data.params.bright = 1.0;
 }
 
 fn extract_metadata(path: &Path) -> Result<Vec<MetadataEntry>> {

@@ -80,14 +80,22 @@ pub fn handle_event(state: &mut AppState, event: &Event) {
 }
 
 fn render_params_tab(frame: &mut Frame, state: &AppState, area: Rect) {
+	let wb = state.auto_white_balance;
+	let wb_or_dash = |idx: usize| {
+		wb.map(|v| format!("{:.4}", v[idx]))
+			.unwrap_or_else(|| "-".to_string())
+	};
+
 	let lines = vec![
 		Line::from(format!(" Exposure             {:+.1} EV", state.params.exposure)),
 		Line::from(format!(
 			" Highlight Recovery    {}",
 			state.params.highlight_recovery
 		)),
-		Line::from(format!(" Temperature          {} K", state.params.temperature)),
-		Line::from(format!(" Tint                 {:+}", state.params.tint)),
+		Line::from(format!(" White Balance R      {}", wb_or_dash(0))),
+		Line::from(format!(" White Balance G1     {}", wb_or_dash(1))),
+		Line::from(format!(" White Balance B      {}", wb_or_dash(2))),
+		Line::from(format!(" White Balance G2     {}", wb_or_dash(3))),
 		Line::from(format!(
 			" Noise Reduction      {}",
 			state.params.noise_reduction

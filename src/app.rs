@@ -103,6 +103,7 @@ pub struct AppState {
     pub exif: Option<ExifInfo>,
     pub metadata: Option<metadata_modal::Metadata>,
     pub params: DevelopParams,
+    pub auto_white_balance: Option<[f32; 4]>,
     pub ui_state: UiState,
 }
 
@@ -123,6 +124,7 @@ impl Default for AppState {
             exif: None,
             metadata: None,
             params: DevelopParams::default(),
+            auto_white_balance: None,
             ui_state: UiState::default(),
         }
     }
@@ -294,6 +296,10 @@ impl App {
                 if let Some(handle) = self.zoom_task_abort.take() {
                     handle.abort();
                 }
+                self.state.params.exposure = decoded.exposure;
+                self.state.params.highlight_recovery = decoded.highlight_recovery;
+                self.state.params.noise_reduction = decoded.noise_reduction;
+                self.state.auto_white_balance = Some(decoded.white_balance);
                 let image = Arc::new(decoded.image);
                 self.state.exif = Some(decoded.exif);
                 self.state.metadata = Some(metadata_modal::Metadata {

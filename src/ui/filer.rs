@@ -270,11 +270,11 @@ mod tests {
         assert!(!items.is_empty());
 
         let names: Vec<String> = items.iter().map(|i| i.name.clone()).collect();
-        assert!(names.iter().any(|n| n == "."));
+        assert!(names.iter().any(|n| n == ".."));
         assert!(names.iter().any(|n| n == "subdir/"));
         assert!(names.iter().any(|n| n == "a.dng"));
         assert!(names.iter().any(|n| n == "z.txt"));
-        assert!(!names.iter().any(|n| n.starts_with('.') && n != "."));
+        assert!(!names.iter().any(|n| n.starts_with('.') && n != ".."));
 
         let dng = items.iter().find(|i| i.name == "a.dng").expect("dng item");
         let txt = items.iter().find(|i| i.name == "z.txt").expect("txt item");
@@ -298,8 +298,8 @@ mod tests {
         let items_with_parent = scan_directory(&root, false);
         let items_skip_parent = scan_directory(&root, true);
         
-        assert!(items_with_parent.iter().any(|i| i.name == "."));
-        assert!(!items_skip_parent.iter().any(|i| i.name == "."));
+        assert!(items_with_parent.iter().any(|i| i.name == ".."));
+        assert!(!items_skip_parent.iter().any(|i| i.name == ".."));
         
         let _ = fs::remove_dir_all(root);
     }

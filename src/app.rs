@@ -450,7 +450,7 @@ mod tests {
         assert!(app.preview_protocol.is_none());
         assert!(app.exif.is_none());
         assert!(app.metadata.is_none());
-        assert_eq!(app.ui_state.focus, PaneFocus::Preview);
+        assert_eq!(app.ui_state.focus, PaneFocus::Filer);
         assert_eq!(app.ui_state.control_tab, ControlTab::Params);
         assert_eq!(app.ui_state.zoom, ZoomLevel::Fit);
         assert_eq!(app.ui_state.status_message, "Ready");

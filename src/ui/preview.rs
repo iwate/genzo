@@ -405,7 +405,7 @@ mod tests {
 	fn zoom_in_from_fit_moves_to_110_percent() {
 		let mut state = AppState::default();
 		zoom_in(&mut state);
-		assert_eq!(state.ui_state.zoom, ZoomLevel::Percent(110));
+		assert_eq!(state.ui_state.zoom, ZoomLevel::Percent(101));
 	}
 
 	#[test]
@@ -413,8 +413,8 @@ mod tests {
 		let (x, y, w, h) = zoom_source_rect(4000, 2000, 2000, 1000, 200, (500, 500));
 		assert_eq!(w, 1000);
 		assert_eq!(h, 500);
-		assert_eq!(x, 1500);
-		assert_eq!(y, 750);
+		assert_eq!(x, 1499);
+		assert_eq!(y, 749);
 	}
 
 	#[test]

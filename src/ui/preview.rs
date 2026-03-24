@@ -1,6 +1,7 @@
 use crate::app::{AppState, PaneFocus, ZoomLevel};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
-use image::DynamicImage;
+use fast_image_resize::{IntoImageView, PixelType, ResizeOptions, Resizer, images::Image as FirImage};
+use image::{DynamicImage, ImageBuffer, Luma, LumaA, Rgb, Rgba};
 use ratatui::{
 	Frame,
 	layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -126,11 +127,39 @@ pub fn build_zoom_protocol(
 		anchor_permille,
 	);
 
-	let cropped = image.crop_imm(source_x, source_y, source_w, source_h);
-	let scaled = cropped.resize_exact(container_px_w, container_px_h, FilterType::Triangle);
+	let mut resizer = Resizer::new();
+	let resize_opts = ResizeOptions::new().crop(source_x.into(), source_y.into(), source_w.into(), source_h.into());
+	let pixel_type = image.pixel_type().unwrap();
+	let mut dst_image = FirImage::new(container_px_w, container_px_h, pixel_type);
+	resizer
+		.resize(image, &mut dst_image, &resize_opts)
+		.expect("resize failed");
+
+	let scaled = fir_to_dynamic_image(dst_image, Some(pixel_type)).unwrap();
+
 	picker
 		.new_protocol(scaled, content_area, Resize::Fit(Some(FilterType::Triangle)))
 		.ok()
+}
+
+fn fir_to_dynamic_image(fir_img: FirImage, pixel_type_hint: Option<PixelType>) -> Option<DynamicImage> {
+	let width = fir_img.width();
+	let height = fir_img.height();
+	let detected_pixel_type = fir_img.pixel_type();
+	let pixel_type = pixel_type_hint.unwrap_or(detected_pixel_type);
+	let buffer = fir_img.into_vec();
+
+	match pixel_type {
+		PixelType::U8 => ImageBuffer::<Luma<u8>, Vec<u8>>::from_raw(width, height, buffer)
+			.map(DynamicImage::ImageLuma8),
+		PixelType::U8x2 => ImageBuffer::<LumaA<u8>, Vec<u8>>::from_raw(width, height, buffer)
+			.map(DynamicImage::ImageLumaA8),
+		PixelType::U8x3 => ImageBuffer::<Rgb<u8>, Vec<u8>>::from_raw(width, height, buffer)
+			.map(DynamicImage::ImageRgb8),
+		PixelType::U8x4 => ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, buffer)
+			.map(DynamicImage::ImageRgba8),
+		_ => None,
+	}
 }
 
 pub fn render_modal(frame: &mut Frame, state: &mut AppState, full_area: Rect) {
@@ -360,6 +389,9 @@ fn zoom_source_rect(
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use fast_image_resize::ResizeOptions;
+	use image::GenericImageView;
+	use std::time::{Instant};
 
 	#[test]
 	fn modal_rect_is_centered() {
@@ -432,5 +464,64 @@ mod tests {
 		let x = container.x + (container.width.saturating_sub(width)) / 2;
 		let y = container.y + (container.height.saturating_sub(height)) / 2;
 		Rect::new(x, y, width, height)
+	}
+
+	#[test]
+	#[ignore = "benchmark-style test; run explicitly with --ignored --nocapture"]
+	fn bench_fast_image_resize() {
+		let image_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+			.join("tests")
+			.join("assets")
+			.join("img.jpg");
+		assert!(
+			image_path.exists(),
+			"fixture not found: {}",
+			image_path.display()
+		);
+
+		let src_image  = image::ImageReader::open(&image_path)
+			.expect("failed to open fixture image")
+			.decode()
+			.expect("failed to decode fixture image");
+
+		let (src_width, src_height) = src_image.dimensions();
+
+		let dst_width = (src_width / 10).max(1);
+		let dst_height = (src_height / 10).max(1);
+
+		let iterations = 20u32;
+		let mut resizer = Resizer::new();
+
+		let crop_left = (src_width / 4) as f64;
+		let crop_top = (src_height / 4) as f64;
+		let crop_w = (src_width / 2) as f64;
+		let crop_h = (src_height / 2) as f64;
+		let resize_opts = ResizeOptions::new().crop(crop_left, crop_top, crop_w, crop_h);
+
+		let timer = Instant::now();
+		
+		for _ in 0..iterations {
+			let dst_pixel_type = src_image.pixel_type().unwrap();
+			let mut dst_image = FirImage::new(dst_width, dst_height, dst_pixel_type);
+			resizer
+				.resize(&src_image, &mut dst_image, &resize_opts)
+				.expect("resize failed");
+			let _: DynamicImage = fir_to_dynamic_image(dst_image, Some(dst_pixel_type))
+				.expect("cannot convert to dynamic image");
+		}
+
+		let avg_ms = timer.elapsed().as_millis() / iterations as u128;
+		eprintln!(
+			"bench_fast_image_resize (crop+resize): src={}x{}, crop={}x{} @ ({},{}), dst={}x{}, iterations={}, avg={avg_ms:.3} ms",
+			src_width,
+			src_height,
+			crop_w as u32,
+			crop_h as u32,
+			crop_left as u32,
+			crop_top as u32,
+			dst_width,
+			dst_height,
+			iterations
+		);
 	}
 }

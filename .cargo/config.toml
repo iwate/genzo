@@ -1,0 +1,14 @@
+[profile.dev]
+incremental = true
+codegen-units = 256
+debug = 1
+
+[profile.dev.build-override]
+incremental = true
+codegen-units = 256
+debug = 0
+
+[profile.test]
+incremental = true
+codegen-units = 256
+debug = 1

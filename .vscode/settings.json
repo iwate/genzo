@@ -1,0 +1,26 @@
+{
+  "files.watcherExclude": {
+    "**/.git/**": true,
+    "**/target/**": true,
+    "**/lib/LibRaw/bin/**": true,
+    "**/lib/LibRaw/buildfiles/**": true,
+    "**/lib/LibRaw/doc/**": true,
+    "**/lib/LibRaw/object/**": true,
+    "**/lib/LibRaw/RawSpeed/**": true,
+    "**/lib/LibRaw/RawSpeed3/**": true
+  },
+  "search.exclude": {
+    "**/target/**": true,
+    "**/lib/LibRaw/bin/**": true,
+    "**/lib/LibRaw/buildfiles/**": true,
+    "**/lib/LibRaw/doc/**": true,
+    "**/lib/LibRaw/object/**": true,
+    "**/lib/LibRaw/RawSpeed/**": true,
+    "**/lib/LibRaw/RawSpeed3/**": true
+  },
+  "rust-analyzer.cargo.allTargets": false,
+  "rust-analyzer.cargo.buildScripts.enable": true,
+  "rust-analyzer.check.allTargets": false,
+  "rust-analyzer.check.command": "check",
+  "rust-analyzer.procMacro.enable": true
+}

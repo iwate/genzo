@@ -1,4 +1,4 @@
-use crate::develop::{DevelopParams, decode};
+use crate::develop::{DevelopParams, decode, save};
 use crate::ui::{self, control_panel, filer, menu, metadata_modal, preview};
 use crate::ui::{info_bar::ExifInfo, menu::MenuState};
 use color_eyre::eyre::Result;
@@ -14,6 +14,7 @@ use ratatui_image::{
 };
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::{
     select,
     sync::mpsc::{UnboundedReceiver, UnboundedSender},
@@ -21,8 +22,23 @@ use tokio::{
 
 #[derive(Debug)]
 pub enum DevelopMessage {
-    Success(decode::DecodeResult),
+    Success { result: decode::DecodeResult, source: DevelopSource },
     Error(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DevelopSource {
+    /// Initial file load — params should be initialised from the decoded result.
+    FileSelect,
+    /// Parameter-change redevelop — params are already set by the user.
+    ParamChange,
+}
+
+/// Commands dispatched from UI modules (menu, control panel) to App.
+#[derive(Debug, Clone)]
+pub enum AppCommand {
+    SaveParams,
+    ResetParams,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +119,10 @@ pub struct AppState {
     pub exif: Option<ExifInfo>,
     pub metadata: Option<metadata_modal::Metadata>,
     pub params: DevelopParams,
-    pub auto_white_balance: Option<[f32; 4]>,
+    pub pending_params: Option<DevelopParams>,
+    pub developing: bool,
+    pub control_panel_state: control_panel::ControlPanelState,
+    pub pending_command: Option<AppCommand>,
     pub ui_state: UiState,
 }
 
@@ -124,7 +143,10 @@ impl Default for AppState {
             exif: None,
             metadata: None,
             params: DevelopParams::default(),
-            auto_white_balance: None,
+            pending_params: None,
+            developing: false,
+            control_panel_state: control_panel::ControlPanelState::new(&DevelopParams::default()),
+            pending_command: None,
             ui_state: UiState::default(),
         }
     }
@@ -141,6 +163,9 @@ pub struct App {
     zoom_task_abort: Option<tokio::task::AbortHandle>,
     tx_zoom: UnboundedSender<ZoomProtocolCache>,
     rx_zoom: UnboundedReceiver<ZoomProtocolCache>,
+    tx_debounce: UnboundedSender<()>,
+    rx_debounce: UnboundedReceiver<()>,
+    debounce_abort: Option<tokio::task::AbortHandle>,
 }
 
 impl App {
@@ -156,6 +181,7 @@ impl App {
     ) -> Self {
         state.picker = Some(picker.clone());
         state.font_size = Some(picker.font_size());
+        let (tx_debounce, rx_debounce) = tokio::sync::mpsc::unbounded_channel();
         Self {
             state,
             event_stream: EventStream::new(),
@@ -167,6 +193,9 @@ impl App {
             zoom_task_abort: None,
             tx_zoom,
             rx_zoom,
+            tx_debounce,
+            rx_debounce,
+            debounce_abort: None,
         }
     }
 
@@ -196,6 +225,14 @@ impl App {
                 Some(cache) = self.rx_zoom.recv() => {
                     self.state.zoom_protocol_cache = Some(cache);
                 }
+                Some(()) = self.rx_debounce.recv() => {
+                    self.handle_debounce_fired();
+                }
+            }
+
+            // Process any pending command set by UI modules (menu, etc.)
+            if let Some(cmd) = self.state.pending_command.take() {
+                self.handle_app_command(cmd);
             }
         }
 
@@ -216,9 +253,26 @@ impl App {
                 return;
             }
 
+            // Ctrl+S: Save params
+            if matches!(key.code, KeyCode::Char('s'))
+                && key.modifiers.contains(KeyModifiers::CONTROL)
+            {
+                self.handle_app_command(AppCommand::SaveParams);
+                return;
+            }
+
             match key.code {
                 KeyCode::Tab => {
-                    self.state.ui_state.focus = next_focus(self.state.ui_state.focus);
+                    // In ControlPanel, Tab switches Params/YAML instead of moving focus.
+                    if self.state.ui_state.focus == PaneFocus::ControlPanel {
+                        self.state.ui_state.control_tab =
+                            match self.state.ui_state.control_tab {
+                                ControlTab::Params => ControlTab::Yaml,
+                                ControlTab::Yaml => ControlTab::Params,
+                            };
+                    } else {
+                        self.state.ui_state.focus = next_focus(self.state.ui_state.focus);
+                    }
                     return;
                 }
                 KeyCode::BackTab => {
@@ -279,7 +333,15 @@ impl App {
                 }
             }
             PaneFocus::Preview => preview::handle_event(&mut self.state, &event),
-            PaneFocus::ControlPanel => control_panel::handle_event(&mut self.state, &event),
+            PaneFocus::ControlPanel => {
+                if let Some(action) = control_panel::handle_event(&mut self.state, &event) {
+                    match action {
+                        control_panel::ControlPanelAction::RequestDevelop(params) => {
+                            self.request_develop(params);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -292,14 +354,19 @@ impl App {
 
     fn handle_develop_result(&mut self, result: DevelopMessage) {
         match result {
-            DevelopMessage::Success(decoded) => {
+            DevelopMessage::Success { result: decoded, source } => {
                 if let Some(handle) = self.zoom_task_abort.take() {
                     handle.abort();
                 }
-                self.state.params.exposure = decoded.exposure;
-                self.state.params.highlight_recovery = decoded.highlight_recovery;
-                self.state.params.noise_reduction = decoded.noise_reduction;
-                self.state.auto_white_balance = Some(decoded.white_balance);
+                // For initial file load, initialise params from the decoded camera values.
+                if source == DevelopSource::FileSelect {
+                    self.state.params.exposure = decoded.exposure;
+                    self.state.params.highlight_recovery = decoded.highlight_recovery;
+                    self.state.params.white_balance = decoded.white_balance.clone();
+                    self.state.params.noise_reduction = decoded.noise_reduction;
+                    self.state.control_panel_state =
+                        control_panel::ControlPanelState::new(&self.state.params);
+                }
                 let image = Arc::new(decoded.image);
                 self.state.exif = Some(decoded.exif);
                 self.state.metadata = Some(metadata_modal::Metadata {
@@ -312,9 +379,25 @@ impl App {
                     self.tx_resize.clone(),
                 );
                 self.state.ui_state.status_message = "Ready".to_string();
+                self.state.developing = false;
+
+                // If params changed while this decode was running, start the next one.
+                if let Some(pending) = self.state.pending_params.take() {
+                    self.start_develop(pending);
+                }
             }
             DevelopMessage::Error(err) => {
-                self.state.ui_state.status_message = format!("Error: {}", err);
+                if err == "__saved__" {
+                    self.state.ui_state.status_message = "Saved".to_string();
+                } else {
+                    self.state.ui_state.status_message = format!("Error: {}", err);
+                }
+                self.state.developing = false;
+
+                // Still retry pending if any.
+                if let Some(pending) = self.state.pending_params.take() {
+                    self.start_develop(pending);
+                }
             }
         }
     }
@@ -402,17 +485,110 @@ impl App {
             filer::FileAction::SelectFile(path) => {
                 self.state.selected_file = Some(path.clone());
                 self.state.ui_state.status_message = "Processing...".to_string();
+                // Cancel any pending debounce — new file takes priority.
+                if let Some(handle) = self.debounce_abort.take() {
+                    handle.abort();
+                }
+                self.state.pending_params = None;
+                self.state.developing = true;
                 let tx = self.tx_develop.clone();
                 tokio::spawn(async move {
                     match decode::decode_async(path).await {
                         Ok(result) => {
-                            let _ = tx.send(DevelopMessage::Success(result));
+                            let _ = tx.send(DevelopMessage::Success {
+                                result,
+                                source: DevelopSource::FileSelect,
+                            });
                         }
                         Err(err) => {
                             let _ = tx.send(DevelopMessage::Error(err.to_string()));
                         }
                     }
                 });
+            }
+        }
+    }
+
+    /// Schedule a debounced redevelop with new params (150 ms window).
+    fn request_develop(&mut self, params: DevelopParams) {
+        self.state.pending_params = Some(params);
+        self.state.ui_state.status_message = "Processing...".to_string();
+
+        // Abort any previous debounce timer and start a fresh one.
+        if let Some(handle) = self.debounce_abort.take() {
+            handle.abort();
+        }
+        let tx = self.tx_debounce.clone();
+        let handle = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let _ = tx.send(());
+        });
+        self.debounce_abort = Some(handle.abort_handle());
+    }
+
+    fn handle_debounce_fired(&mut self) {
+        if self.state.developing {
+            // A decode is already running; pending_params will be picked up when it finishes.
+            return;
+        }
+        if let Some(params) = self.state.pending_params.take() {
+            self.start_develop(params);
+        }
+    }
+
+    fn start_develop(&mut self, params: DevelopParams) {
+        let Some(path) = self.state.selected_file.clone() else {
+            return;
+        };
+        self.state.developing = true;
+        let tx = self.tx_develop.clone();
+        tokio::spawn(async move {
+            match decode::decode_with_params_async(path, params).await {
+                Ok(result) => {
+                    let _ = tx.send(DevelopMessage::Success {
+                        result,
+                        source: DevelopSource::ParamChange,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(DevelopMessage::Error(err.to_string()));
+                }
+            }
+        });
+    }
+
+    fn handle_app_command(&mut self, cmd: AppCommand) {
+        match cmd {
+            AppCommand::SaveParams => {
+                let Some(path) = self.state.selected_file.clone() else {
+                    self.state.ui_state.status_message =
+                        "Error: no file selected".to_string();
+                    return;
+                };
+                let params = self.state.params.clone();
+                let tx = self.tx_develop.clone();
+                tokio::spawn(async move {
+                    match save::save_params_to_dng_async(path, params).await {
+                        Ok(()) => {
+                            // Reuse the develop channel to signal save result.
+                            // We send a sentinel — not a real decode, just status update.
+                            // Use a tiny empty DevelopMessage::Error with a "Saved" sentinal:
+                            // Actually encode success via Error with special prefix.
+                            let _ = tx.send(DevelopMessage::Error("__saved__".to_string()));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(DevelopMessage::Error(format!("Save error: {}", e)));
+                        }
+                    }
+                });
+                self.state.ui_state.status_message = "Saving...".to_string();
+            }
+            AppCommand::ResetParams => {
+                let reset = DevelopParams::default();
+                self.state.params = reset.clone();
+                self.state.control_panel_state =
+                    control_panel::ControlPanelState::new(&reset);
+                self.request_develop(reset);
             }
         }
     }

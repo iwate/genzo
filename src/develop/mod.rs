@@ -1,5 +1,6 @@
 pub mod params;
 pub mod decode;
+pub mod save;
 
 pub mod bindings {
 	#![allow(dead_code)]
@@ -15,3 +16,5 @@ pub mod bindings {
 }
 
 pub use params::DevelopParams;
+#[allow(unused_imports)]
+pub use params::WhiteBalance;

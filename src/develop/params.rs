@@ -11,53 +11,79 @@ pub struct ParamRange<T> {
     pub large_step: T,
 }
 
+pub const EXPOSURE_RANGE: ParamRange<f64> = ParamRange {
+    min: -2.0,
+    max: 3.0,
+    default: 0.0,
+    step: 0.1,
+    large_step: 0.5,
+};
+
+pub const HIGHLIGHT_RECOVERY_RANGE: ParamRange<i32> = ParamRange {
+    min: 0,
+    max: 9,
+    default: 0,
+    step: 1,
+    large_step: 3,
+};
+
+pub const WHITE_BALANCE_RANGE: ParamRange<f32> = ParamRange {
+    min: 0.10,
+    max: 8.00,
+    default: 1.0,
+    step: 0.01,
+    large_step: 0.10,
+};
+
+pub const NOISE_REDUCTION_RANGE: ParamRange<u32> = ParamRange {
+    min: 0,
+    max: 1000,
+    default: 0,
+    step: 10,
+    large_step: 100,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WhiteBalance {
+    pub r: f32,
+    pub g1: f32,
+    pub b: f32,
+    pub g2: f32,
+}
+
+impl Default for WhiteBalance {
+    fn default() -> Self {
+        Self {
+            r: WHITE_BALANCE_RANGE.default,
+            g1: WHITE_BALANCE_RANGE.default,
+            b: WHITE_BALANCE_RANGE.default,
+            g2: WHITE_BALANCE_RANGE.default,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DevelopParams {
     #[serde(default = "default_exposure")]
     pub exposure: f64,
     #[serde(default = "default_highlight_recovery")]
     pub highlight_recovery: i32,
-    #[serde(default = "default_temperature")]
-    pub temperature: u32,
-    #[serde(default = "default_tint")]
-    pub tint: i32,
+    #[serde(default)]
+    pub white_balance: WhiteBalance,
     #[serde(default = "default_noise_reduction")]
     pub noise_reduction: u32,
-
-    #[serde(default)]
-    pub contrast: i32,
-    #[serde(default)]
-    pub shadows: i32,
-    #[serde(default)]
-    pub saturation: i32,
-    #[serde(default)]
-    pub vibrance: i32,
-    #[serde(default = "default_sharpening")]
-    pub sharpening_amount: u32,
 }
 
 fn default_exposure() -> f64 {
-    0.0
+    EXPOSURE_RANGE.default
 }
 
 fn default_highlight_recovery() -> i32 {
-    0
-}
-
-fn default_temperature() -> u32 {
-    5500
-}
-
-fn default_tint() -> i32 {
-    0
+    HIGHLIGHT_RECOVERY_RANGE.default
 }
 
 fn default_noise_reduction() -> u32 {
-    0
-}
-
-fn default_sharpening() -> u32 {
-    25
+    NOISE_REDUCTION_RANGE.default
 }
 
 impl Default for DevelopParams {
@@ -65,66 +91,47 @@ impl Default for DevelopParams {
         Self {
             exposure: default_exposure(),
             highlight_recovery: default_highlight_recovery(),
-            temperature: default_temperature(),
-            tint: default_tint(),
+            white_balance: WhiteBalance::default(),
             noise_reduction: default_noise_reduction(),
-            contrast: 0,
-            shadows: 0,
-            saturation: 0,
-            vibrance: 0,
-            sharpening_amount: default_sharpening(),
         }
     }
 }
 
-#[allow(dead_code)]
 impl DevelopParams {
-    pub const EXPOSURE_RANGE: ParamRange<f64> = ParamRange {
-        min: -2.0,
-        max: 3.0,
-        default: 0.0,
-        step: 0.1,
-        large_step: 0.5,
-    };
-
-    pub const HIGHLIGHT_RECOVERY_RANGE: ParamRange<i32> = ParamRange {
-        min: 0,
-        max: 9,
-        default: 0,
-        step: 1,
-        large_step: 3,
-    };
-
-    pub const TEMPERATURE_RANGE: ParamRange<u32> = ParamRange {
-        min: 2000,
-        max: 9000,
-        default: 5500,
-        step: 100,
-        large_step: 500,
-    };
-
-    pub const TINT_RANGE: ParamRange<i32> = ParamRange {
-        min: -150,
-        max: 150,
-        default: 0,
-        step: 1,
-        large_step: 10,
-    };
-
-    pub const NOISE_REDUCTION_RANGE: ParamRange<u32> = ParamRange {
-        min: 0,
-        max: 1000,
-        default: 0,
-        step: 10,
-        large_step: 100,
-    };
-
     pub fn to_yaml(&self) -> Result<String> {
         Ok(serde_yaml::to_string(self)?)
     }
 
     pub fn from_yaml(yaml: &str) -> Result<Self> {
         Ok(serde_yaml::from_str(yaml)?)
+    }
+
+    pub fn clamp_in_place(&mut self) {
+        if self.exposure.is_nan() || self.exposure.is_infinite() {
+            self.exposure = EXPOSURE_RANGE.default;
+        } else {
+            self.exposure = self.exposure.clamp(EXPOSURE_RANGE.min, EXPOSURE_RANGE.max);
+        }
+
+        self.highlight_recovery = self
+            .highlight_recovery
+            .clamp(HIGHLIGHT_RECOVERY_RANGE.min, HIGHLIGHT_RECOVERY_RANGE.max);
+
+        let clamp_wb = |v: f32| {
+            if v.is_nan() || v.is_infinite() {
+                WHITE_BALANCE_RANGE.default
+            } else {
+                v.clamp(WHITE_BALANCE_RANGE.min, WHITE_BALANCE_RANGE.max)
+            }
+        };
+        self.white_balance.r = clamp_wb(self.white_balance.r);
+        self.white_balance.g1 = clamp_wb(self.white_balance.g1);
+        self.white_balance.b = clamp_wb(self.white_balance.b);
+        self.white_balance.g2 = clamp_wb(self.white_balance.g2);
+
+        self.noise_reduction = self
+            .noise_reduction
+            .clamp(NOISE_REDUCTION_RANGE.min, NOISE_REDUCTION_RANGE.max);
     }
 }
 
@@ -137,10 +144,8 @@ mod tests {
         let params = DevelopParams::default();
         assert_eq!(params.exposure, 0.0);
         assert_eq!(params.highlight_recovery, 0);
-        assert_eq!(params.temperature, 5500);
-        assert_eq!(params.tint, 0);
+        assert_eq!(params.white_balance, WhiteBalance { r: 1.0, g1: 1.0, b: 1.0, g2: 1.0 });
         assert_eq!(params.noise_reduction, 0);
-        assert_eq!(params.sharpening_amount, 25);
     }
 
     #[test]
@@ -148,7 +153,8 @@ mod tests {
         let original = DevelopParams {
             exposure: 0.5,
             highlight_recovery: 2,
-            ..DevelopParams::default()
+            white_balance: WhiteBalance { r: 2.46, g1: 1.0, b: 1.74, g2: 1.0 },
+            noise_reduction: 0,
         };
         let yaml = original.to_yaml().expect("serialize should work");
         let decoded = DevelopParams::from_yaml(&yaml).expect("deserialize should work");
@@ -160,8 +166,8 @@ mod tests {
         let yaml = "exposure: 1.0\n";
         let decoded = DevelopParams::from_yaml(yaml).expect("deserialize should work");
         assert_eq!(decoded.exposure, 1.0);
-        assert_eq!(decoded.temperature, 5500);
-        assert_eq!(decoded.sharpening_amount, 25);
+        assert_eq!(decoded.white_balance, WhiteBalance::default());
+        assert_eq!(decoded.noise_reduction, 0);
     }
 
     #[test]
@@ -169,5 +175,34 @@ mod tests {
         let yaml = "exposure: 0.1\nunknown_field: 42\n";
         let decoded = DevelopParams::from_yaml(yaml).expect("deserialize should work");
         assert_eq!(decoded.exposure, 0.1);
+    }
+
+    #[test]
+    fn clamp_in_place_clamps_out_of_range() {
+        let mut params = DevelopParams {
+            exposure: 10.0,
+            highlight_recovery: -5,
+            white_balance: WhiteBalance { r: 0.0, g1: 100.0, b: 1.0, g2: 1.0 },
+            noise_reduction: 9999,
+        };
+        params.clamp_in_place();
+        assert_eq!(params.exposure, EXPOSURE_RANGE.max);
+        assert_eq!(params.highlight_recovery, HIGHLIGHT_RECOVERY_RANGE.min);
+        assert!((params.white_balance.r - WHITE_BALANCE_RANGE.min).abs() < 1e-5);
+        assert!((params.white_balance.g1 - WHITE_BALANCE_RANGE.max).abs() < 1e-3);
+        assert_eq!(params.noise_reduction, NOISE_REDUCTION_RANGE.max);
+    }
+
+    #[test]
+    fn clamp_rejects_nan_inf() {
+        let mut params = DevelopParams {
+            exposure: f64::NAN,
+            highlight_recovery: 0,
+            white_balance: WhiteBalance { r: f32::INFINITY, g1: 1.0, b: 1.0, g2: 1.0 },
+            noise_reduction: 0,
+        };
+        params.clamp_in_place();
+        assert_eq!(params.exposure, EXPOSURE_RANGE.default);
+        assert_eq!(params.white_balance.r, WHITE_BALANCE_RANGE.default);
     }
 }

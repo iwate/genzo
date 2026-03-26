@@ -1,3 +1,4 @@
+use crate::develop::params::{DevelopParams, WhiteBalance, EXPOSURE_RANGE, NOISE_REDUCTION_RANGE};
 use crate::ui::{
     info_bar::ExifInfo,
     metadata_modal::{MetadataEntry, extract_all_metadata},
@@ -89,7 +90,7 @@ pub struct DecodeResult {
     pub metadata: Vec<MetadataEntry>,
     pub exposure: f64,
     pub highlight_recovery: i32,
-    pub white_balance: [f32; 4],
+    pub white_balance: WhiteBalance,
     pub noise_reduction: u32,
 }
 
@@ -159,7 +160,52 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
     })
 }
 
-fn extract_auto_adjust(ptr: *mut ffi::libraw_data_t) -> (f64, i32, [f32; 4], u32) {
+/// Decode with explicit DevelopParams applied to LibRaw processing.
+pub fn decode_with_params(path: &Path, params: &DevelopParams) -> Result<DecodeResult> {
+    let mut params = params.clone();
+    params.clamp_in_place();
+
+    let path_str = path
+        .to_str()
+        .ok_or_else(|| eyre!("path is not valid UTF-8"))?;
+    let c_path = CString::new(path_str)?;
+
+    let handle = LibRawHandle::new()?;
+
+    check_libraw_error(unsafe { ffi::libraw_open_file(handle.as_ptr(), c_path.as_ptr()) })?;
+    check_libraw_error(unsafe { ffi::libraw_unpack(handle.as_ptr()) })?;
+    apply_develop_params(handle.as_ptr(), &params);
+    check_libraw_error(unsafe { ffi::libraw_dcraw_process(handle.as_ptr()) })?;
+
+    let mut errc = 0;
+    let processed = unsafe { ffi::libraw_dcraw_make_mem_image(handle.as_ptr(), &mut errc) };
+    check_libraw_error(errc)?;
+    if processed.is_null() {
+        return Err(eyre!("libraw_dcraw_make_mem_image returned null"));
+    }
+
+    let image = to_dynamic_image(processed)?;
+    unsafe { ffi::libraw_dcraw_clear_mem(processed) };
+
+    let exif = extract_exif(handle.as_ptr());
+    let metadata = extract_metadata(path).unwrap_or_default();
+
+    Ok(DecodeResult {
+        image,
+        exif,
+        metadata,
+        exposure: params.exposure,
+        highlight_recovery: params.highlight_recovery,
+        white_balance: params.white_balance,
+        noise_reduction: params.noise_reduction,
+    })
+}
+
+pub async fn decode_with_params_async(path: PathBuf, params: DevelopParams) -> Result<DecodeResult> {
+    tokio::task::spawn_blocking(move || decode_with_params(&path, &params)).await?
+}
+
+fn extract_auto_adjust(ptr: *mut ffi::libraw_data_t) -> (f64, i32, WhiteBalance, u32) {
     let data = unsafe { &*ptr };
     let params = &data.params;
 
@@ -169,12 +215,22 @@ fn extract_auto_adjust(ptr: *mut ffi::libraw_data_t) -> (f64, i32, [f32; 4], u32
         0.0
     };
 
-    (
-        exposure,
-        params.highlight,
-        data.color.pre_mul,
-        params.threshold.max(0.0).round() as u32,
-    )
+    let pre_mul = data.color.pre_mul;
+    // Normalize pre_mul so minimum channel = 1.0 (LibRaw convention).
+    let min_mul = pre_mul.iter().copied().fold(f32::MAX, f32::min).max(1e-6);
+    let wb = WhiteBalance {
+        r: (pre_mul[0] / min_mul).clamp(0.10, 8.0),
+        g1: (pre_mul[1] / min_mul).clamp(0.10, 8.0),
+        b: (pre_mul[2] / min_mul).clamp(0.10, 8.0),
+        g2: (pre_mul[3] / min_mul).clamp(0.10, 8.0),
+    };
+
+    let noise_reduction = (params.threshold.max(0.0).round() as u32)
+        .clamp(NOISE_REDUCTION_RANGE.min, NOISE_REDUCTION_RANGE.max);
+    let exposure =
+        exposure.clamp(EXPOSURE_RANGE.min, EXPOSURE_RANGE.max);
+
+    (exposure, params.highlight.clamp(0, 9), wb, noise_reduction)
 }
 
 fn configure_postprocess_params(ptr: *mut ffi::libraw_data_t) {
@@ -184,6 +240,39 @@ fn configure_postprocess_params(ptr: *mut ffi::libraw_data_t) {
     data.params.no_auto_bright = 1;
     // Neutral bright multiplier to avoid additional brightness scaling in LibRaw.
     data.params.bright = 1.0;
+}
+
+/// Apply DevelopParams to LibRaw output params before dcraw_process.
+fn apply_develop_params(ptr: *mut ffi::libraw_data_t, params: &DevelopParams) {
+    let data = unsafe { &mut *ptr };
+    let p = &mut data.params;
+
+    // Always set these constants.
+    p.no_auto_bright = 1;
+    p.bright = 1.0;
+
+    // Exposure shift: 2^exposure_ev.
+    if params.exposure != 0.0 {
+        p.exp_correc = 1;
+        p.exp_shift = (2.0_f32).powf(params.exposure as f32);
+    } else {
+        p.exp_correc = 0;
+        p.exp_shift = 1.0;
+    }
+
+    // Highlight recovery.
+    p.highlight = params.highlight_recovery;
+
+    // White balance via user_mul (disable camera/auto WB).
+    p.use_camera_wb = 0;
+    p.use_auto_wb = 0;
+    p.user_mul[0] = params.white_balance.r;
+    p.user_mul[1] = params.white_balance.g1;
+    p.user_mul[2] = params.white_balance.b;
+    p.user_mul[3] = params.white_balance.g2;
+
+    // Noise reduction.
+    p.threshold = params.noise_reduction as f32;
 }
 
 fn extract_metadata(path: &Path) -> Result<Vec<MetadataEntry>> {
@@ -367,5 +456,50 @@ mod tests {
     fn decode_returns_error_for_missing_file() {
         let result = decode(Path::new("./tests/assets/does_not_exist.dng"));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn decode_dng_returns_valid_exif() {
+        let path = Path::new("tests/assets/img.dng");
+        if !path.exists() {
+            return; // skip if no test DNG
+        }
+        let result = decode(path).expect("decode should succeed");
+        assert!(result.exif.width > 0);
+        assert!(result.exif.height > 0);
+    }
+
+    #[test]
+    fn decode_with_params_succeeds_on_dng() {
+        let path = Path::new("tests/assets/img.dng");
+        if !path.exists() {
+            return;
+        }
+        let params = DevelopParams::default();
+        let result = decode_with_params(path, &params).expect("decode_with_params should succeed");
+        assert!(result.exif.width > 0);
+        assert_eq!(result.exposure, params.exposure);
+        assert_eq!(result.highlight_recovery, params.highlight_recovery);
+        assert_eq!(result.noise_reduction, params.noise_reduction);
+    }
+
+    #[test]
+    fn decode_with_params_applies_param_values() {
+        let path = Path::new("tests/assets/img.dng");
+        if !path.exists() {
+            return;
+        }
+        use crate::develop::params::WhiteBalance;
+        let params = DevelopParams {
+            exposure: 1.0,
+            highlight_recovery: 3,
+            white_balance: WhiteBalance { r: 2.0, g1: 1.0, b: 1.5, g2: 1.0 },
+            noise_reduction: 100,
+        };
+        let result = decode_with_params(path, &params).expect("decode");
+        // Result should reflect the applied params.
+        assert!((result.exposure - 1.0).abs() < 1e-9);
+        assert_eq!(result.highlight_recovery, 3);
+        assert_eq!(result.noise_reduction, 100);
     }
 }

@@ -1,4 +1,4 @@
-use crate::app::{AppState, PaneFocus};
+use crate::app::{AppCommand, AppState, PaneFocus};
 use crate::ui::preview;
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::{
@@ -34,7 +34,7 @@ pub fn render(frame: &mut Frame, state: &AppState, area: Rect) {
         let mut style = Style::default();
         if i == state.ui_state.menu_state.selected_menu && state.ui_state.focus == PaneFocus::Menu {
             style = style.bg(Color::Cyan).fg(Color::Black).add_modifier(Modifier::BOLD);
-        } else if matches!(*name, "Edit" | "Export") {
+        } else if matches!(*name, "Export") {
             style = style.fg(Color::DarkGray);
         }
         spans.push(Span::styled(format!(" {} ", name), style));
@@ -162,6 +162,8 @@ struct MenuItemSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuAction {
     Quit,
+    Save,
+    Reset,
     ZoomIn,
     ZoomOut,
     ZoomFit,
@@ -174,8 +176,13 @@ fn current_menu_items(menu: usize) -> Option<Vec<MenuItemSpec>> {
         0 => Some(vec![
             MenuItemSpec { label: "Open File", enabled: false, action: None },
             MenuItemSpec { label: "Open Folder", enabled: false, action: None },
-            MenuItemSpec { label: "Save", enabled: false, action: None },
+            MenuItemSpec { label: "Save        Ctrl+S", enabled: true, action: Some(MenuAction::Save) },
             MenuItemSpec { label: "Quit", enabled: true, action: Some(MenuAction::Quit) },
+        ]),
+        1 => Some(vec![
+            MenuItemSpec { label: "Reset", enabled: true, action: Some(MenuAction::Reset) },
+            MenuItemSpec { label: "Rotate (+90°)", enabled: false, action: None },
+            MenuItemSpec { label: "Import Params", enabled: false, action: None },
         ]),
         2 => Some(vec![
             MenuItemSpec { label: "Zoom In", enabled: true, action: Some(MenuAction::ZoomIn) },
@@ -203,6 +210,16 @@ fn apply_selected_action(state: &mut AppState) {
 
     match item.action {
         Some(MenuAction::Quit) => state.running = false,
+        Some(MenuAction::Save) => {
+            if state.selected_file.is_none() {
+                state.ui_state.status_message = "Error: no file selected".to_string();
+            } else {
+                state.pending_command = Some(AppCommand::SaveParams);
+            }
+        }
+        Some(MenuAction::Reset) => {
+            state.pending_command = Some(AppCommand::ResetParams);
+        }
         Some(MenuAction::ZoomIn) => preview::zoom_in(state),
         Some(MenuAction::ZoomOut) => preview::zoom_out(state),
         Some(MenuAction::ZoomFit) => preview::zoom_fit(state),

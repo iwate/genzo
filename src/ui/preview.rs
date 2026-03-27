@@ -8,7 +8,7 @@ use ratatui::{
 	style::{Color, Style},
 	symbols::border,
 	text::Line,
-	widgets::{Block, Borders, Clear, Paragraph},
+	widgets::{Block, Borders, Paragraph},
 };
 use ratatui_image::{
 	FilterType, Image, Resize, StatefulImage,
@@ -61,8 +61,10 @@ pub fn render(frame: &mut Frame, state: &mut AppState, area: Option<Rect>) {
 		let zoom = zoom_percent(&state.ui_state.zoom, state.ui_state.fit_zoom_ratio);
 		if zoom > fit_ratio {
 			if let Some(cache) = &state.zoom_protocol_cache {
-				frame.render_widget(Image::new(&cache.protocol), content_area);
-				return;
+				if cache.image_revision == state.image_revision {
+					frame.render_widget(Image::new(&cache.protocol), content_area);
+					return;
+				}
 			}
 			// No cache yet: fall through to stateful fit view while compute is in flight
 		}
@@ -157,7 +159,6 @@ fn fir_to_dynamic_image(fir_img: FirImage, pixel_type_hint: Option<PixelType>) -
 
 pub fn render_modal(frame: &mut Frame, state: &mut AppState, full_area: Rect) {
 	let area = centered_modal_rect(80, 80, full_area);
-	frame.render_widget(Clear, area);
 	render(frame, state, Some(area));
 }
 
@@ -408,10 +409,10 @@ pub fn set_preview_image(
 	picker: &Picker,
 	tx: UnboundedSender<ResizeRequest>,
 ) {
+	state.image_revision = state.image_revision.saturating_add(1);
 	let protocol = picker.new_resize_protocol((*image).clone());
 	state.preview_protocol = Some(ThreadProtocol::new(tx, Some(protocol)));
 	state.raw_image = Some(image);
-	state.zoom_protocol_cache = None;
 }
 
 fn centered_modal_rect(width_percent: u16, height_percent: u16, area: Rect) -> Rect {

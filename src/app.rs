@@ -66,6 +66,7 @@ pub enum ZoomLevel {
 }
 
 pub struct ZoomProtocolCache {
+    pub image_revision: u64,
     pub zoom_percent: u16,
     pub content_area: Rect,
     pub anchor_permille: (u16, u16),
@@ -120,6 +121,7 @@ pub struct AppState {
     pub picker: Option<Picker>,
     pub font_size: Option<(u16, u16)>,
     pub raw_image: Option<Arc<DynamicImage>>,
+    pub image_revision: u64,
     pub zoom_protocol_cache: Option<ZoomProtocolCache>,
     pub preview_protocol: Option<ThreadProtocol>,
     pub exif: Option<ExifInfo>,
@@ -145,6 +147,7 @@ impl Default for AppState {
             picker: None,
             font_size: None,
             raw_image: None,
+            image_revision: 0,
             zoom_protocol_cache: None,
             preview_protocol: None,
             exif: None,
@@ -231,7 +234,9 @@ impl App {
                     self.handle_develop_result(result)
                 }
                 Some(cache) = self.rx_zoom.recv() => {
-                    self.state.zoom_protocol_cache = Some(cache);
+                    if cache.image_revision == self.state.image_revision {
+                        self.state.zoom_protocol_cache = Some(cache);
+                    }
                 }
                 Some(()) = self.rx_debounce.recv() => {
                     self.handle_debounce_fired();
@@ -435,6 +440,7 @@ impl App {
         };
         if let Some(cache) = &self.state.zoom_protocol_cache {
             if cache.zoom_percent == zoom
+                && cache.image_revision == self.state.image_revision
                 && cache.content_area == content_area
                 && cache.anchor_permille == self.state.ui_state.preview_zoom_anchor_permille
             {
@@ -463,6 +469,7 @@ impl App {
             handle.abort();
         }
         let image = Arc::clone(raw_image);
+        let image_revision = self.state.image_revision;
         let picker = picker.clone();
         let tx = self.tx_zoom.clone();
         let join = tokio::spawn(async move {
@@ -480,6 +487,7 @@ impl App {
             .await;
             if let Ok(Some(protocol)) = result {
                 let _ = tx.send(ZoomProtocolCache {
+                    image_revision,
                     zoom_percent,
                     content_area,
                     anchor_permille,

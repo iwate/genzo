@@ -45,14 +45,6 @@ pub fn render(frame: &mut Frame, state: &mut AppState, area: Option<Rect>) {
 	state.ui_state.preview_content_area = Some(content_area);
 	frame.render_widget(block, area);
 
-	if state.ui_state.status_message == "Processing..." {
-		frame.render_widget(
-			Paragraph::new("Processing...").alignment(Alignment::Center),
-			content_area,
-		);
-		return;
-	}
-
 	if let Some(protocol) = state.preview_protocol.as_mut() {
 		if let (Some(image), Some((font_w, font_h))) = (&state.raw_image, state.font_size) {
 			let container_px_w = (content_area.width as u32).saturating_mul(font_w as u32);

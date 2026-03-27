@@ -105,7 +105,7 @@ impl Default for UiState {
             fit_zoom_ratio: None,
             filer_area: None,
             preview_content_area: None,
-            preview_zoom_anchor_permille: (500, 500),
+            preview_zoom_anchor_permille: (5000, 5000),
             status_message: "Ready".to_string(),
         }
     }

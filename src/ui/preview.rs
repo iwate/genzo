@@ -22,6 +22,7 @@ use tokio::sync::mpsc::UnboundedSender;
 const ZOOM_STEP_PERCENT: u16 = 1;
 const MIN_ZOOM_PERCENT: u16 = 10;
 const MAX_ZOOM_PERCENT: u16 = 400;
+const ANCHOR_SCALE: u16 = 10_000;
 
 pub fn render(frame: &mut Frame, state: &mut AppState, area: Option<Rect>) {
 	let Some(area) = area else {
@@ -200,13 +201,11 @@ pub fn handle_zoom_shortcut(state: &mut AppState, event: &Event) -> bool {
 		{
 			match mouse.kind {
 				MouseEventKind::ScrollUp => {
-					update_zoom_anchor_from_mouse(state, mouse);
-					zoom_in(state);
+					zoom_with_mouse(state, mouse, true);
 					return true;
 				}
 				MouseEventKind::ScrollDown => {
-					update_zoom_anchor_from_mouse(state, mouse);
-					zoom_out(state);
+					zoom_with_mouse(state, mouse, false);
 					return true;
 				}
 				_ => {}
@@ -216,6 +215,165 @@ pub fn handle_zoom_shortcut(state: &mut AppState, event: &Event) -> bool {
 	}
 
 	false
+}
+
+fn zoom_with_mouse(state: &mut AppState, mouse: &MouseEvent, zoom_inward: bool) {
+	let next_zoom = if zoom_inward {
+		next_zoom_in(state)
+	} else {
+		next_zoom_out(state)
+	};
+
+	if let Some(cursor_permille) = cursor_anchor_from_mouse(state, mouse) {
+		if let Some(next_anchor) = anchored_center_for_next_zoom(state, cursor_permille, next_zoom) {
+			state.ui_state.preview_zoom_anchor_permille = next_anchor;
+		} else {
+			state.ui_state.preview_zoom_anchor_permille = cursor_permille;
+		}
+	}
+
+	apply_zoom_level(state, next_zoom);
+}
+
+fn next_zoom_in(state: &AppState) -> ZoomLevel {
+	let current = match state.ui_state.zoom {
+		ZoomLevel::Fit => state.ui_state.fit_zoom_ratio.unwrap_or(100),
+		ZoomLevel::Percent(p) => p,
+	};
+	ZoomLevel::Percent(current.saturating_add(ZOOM_STEP_PERCENT).min(MAX_ZOOM_PERCENT))
+}
+
+fn next_zoom_out(state: &AppState) -> ZoomLevel {
+	let current = match state.ui_state.zoom {
+		ZoomLevel::Fit => state.ui_state.fit_zoom_ratio.unwrap_or(100),
+		ZoomLevel::Percent(p) => p,
+	};
+	let next = current.saturating_sub(ZOOM_STEP_PERCENT).max(MIN_ZOOM_PERCENT);
+	let fit_ratio = state.ui_state.fit_zoom_ratio.unwrap_or(100);
+	if next <= fit_ratio {
+		ZoomLevel::Fit
+	} else {
+		ZoomLevel::Percent(next)
+	}
+}
+
+fn apply_zoom_level(state: &mut AppState, zoom: ZoomLevel) {
+	state.ui_state.zoom = zoom;
+	state.ui_state.status_message = match zoom {
+		ZoomLevel::Fit => "Zoom: Fit".to_string(),
+		ZoomLevel::Percent(p) => format!("Zoom: {}%", p),
+	};
+}
+
+fn cursor_anchor_from_mouse(state: &AppState, mouse: &MouseEvent) -> Option<(u16, u16)> {
+	let area = state.ui_state.preview_content_area?;
+	if area.width == 0 || area.height == 0 {
+		return None;
+	}
+
+	let mouse_x = mouse.column;
+	let mouse_y = mouse.row;
+	let in_x = mouse_x >= area.x && mouse_x < area.x.saturating_add(area.width);
+	let in_y = mouse_y >= area.y && mouse_y < area.y.saturating_add(area.height);
+	if !in_x || !in_y {
+		return None;
+	}
+
+	let rel_x = mouse_x.saturating_sub(area.x).min(area.width.saturating_sub(1));
+	let rel_y = mouse_y.saturating_sub(area.y).min(area.height.saturating_sub(1));
+	let x_permille = if area.width <= 1 {
+		ANCHOR_SCALE / 2
+	} else {
+		(rel_x as u32 * ANCHOR_SCALE as u32 / area.width.saturating_sub(1) as u32) as u16
+	};
+	let y_permille = if area.height <= 1 {
+		ANCHOR_SCALE / 2
+	} else {
+		(rel_y as u32 * ANCHOR_SCALE as u32 / area.height.saturating_sub(1) as u32) as u16
+	};
+	Some((x_permille.min(ANCHOR_SCALE), y_permille.min(ANCHOR_SCALE)))
+}
+
+fn anchored_center_for_next_zoom(
+	state: &AppState,
+	cursor_permille: (u16, u16),
+	next_zoom: ZoomLevel,
+) -> Option<(u16, u16)> {
+	let ZoomLevel::Percent(next_zoom_percent) = next_zoom else {
+		return None;
+	};
+	let Some(area) = state.ui_state.preview_content_area else {
+		return None;
+	};
+	let (Some(image), Some((font_w, font_h))) = (&state.raw_image, state.font_size) else {
+		return None;
+	};
+
+	let container_px_w = (area.width as u32).saturating_mul(font_w as u32).max(1);
+	let container_px_h = (area.height as u32).saturating_mul(font_h as u32).max(1);
+	let img_w = image.width().max(1);
+	let img_h = image.height().max(1);
+
+	let current_zoom = zoom_percent(&state.ui_state.zoom, state.ui_state.fit_zoom_ratio);
+	let (cur_x, cur_y, cur_w, cur_h) = zoom_source_rect(
+		img_w,
+		img_h,
+		container_px_w,
+		container_px_h,
+		current_zoom,
+		state.ui_state.preview_zoom_anchor_permille,
+	);
+
+	let point_x = cur_x.saturating_add(
+		(((cur_w.saturating_sub(1)) as u64)
+			.saturating_mul(cursor_permille.0 as u64)
+			/ ANCHOR_SCALE as u64) as u32,
+	);
+	let point_y = cur_y.saturating_add(
+		(((cur_h.saturating_sub(1)) as u64)
+			.saturating_mul(cursor_permille.1 as u64)
+			/ ANCHOR_SCALE as u64) as u32,
+	);
+
+	let next_w = ((container_px_w as u64).saturating_mul(100) / next_zoom_percent as u64)
+		.max(1)
+		.min(img_w as u64) as u32;
+	let next_h = ((container_px_h as u64).saturating_mul(100) / next_zoom_percent as u64)
+		.max(1)
+		.min(img_h as u64) as u32;
+
+	let offset_x = (((next_w.saturating_sub(1)) as u64)
+		.saturating_mul(cursor_permille.0 as u64)
+		/ ANCHOR_SCALE as u64) as u32;
+	let offset_y = (((next_h.saturating_sub(1)) as u64)
+		.saturating_mul(cursor_permille.1 as u64)
+		/ ANCHOR_SCALE as u64) as u32;
+
+	let desired_x = point_x.saturating_sub(offset_x).min(img_w.saturating_sub(next_w));
+	let desired_y = point_y.saturating_sub(offset_y).min(img_h.saturating_sub(next_h));
+	let center_x = desired_x.saturating_add(next_w / 2).min(img_w.saturating_sub(1));
+	let center_y = desired_y.saturating_add(next_h / 2).min(img_h.saturating_sub(1));
+
+	let x_permille = if img_w <= 1 {
+		ANCHOR_SCALE / 2
+	} else {
+		let denom = img_w.saturating_sub(1) as u64;
+		((center_x as u64)
+			.saturating_mul(ANCHOR_SCALE as u64)
+			.saturating_add(denom / 2)
+			/ denom) as u16
+	};
+	let y_permille = if img_h <= 1 {
+		ANCHOR_SCALE / 2
+	} else {
+		let denom = img_h.saturating_sub(1) as u64;
+		((center_y as u64)
+			.saturating_mul(ANCHOR_SCALE as u64)
+			.saturating_add(denom / 2)
+			/ denom) as u16
+	};
+
+	Some((x_permille.min(ANCHOR_SCALE), y_permille.min(ANCHOR_SCALE)))
 }
 
 pub fn zoom_in(state: &mut AppState) {
@@ -327,37 +485,6 @@ fn scaled_rect(rect: Rect, percent: u16) -> Rect {
 	Rect::new(rect.x, rect.y, width, height)
 }
 
-fn update_zoom_anchor_from_mouse(state: &mut AppState, mouse: &MouseEvent) {
-	let Some(area) = state.ui_state.preview_content_area else {
-		return;
-	};
-	if area.width == 0 || area.height == 0 {
-		return;
-	}
-
-	let mouse_x = mouse.column;
-	let mouse_y = mouse.row;
-	let in_x = mouse_x >= area.x && mouse_x < area.x.saturating_add(area.width);
-	let in_y = mouse_y >= area.y && mouse_y < area.y.saturating_add(area.height);
-	if !in_x || !in_y {
-		return;
-	}
-
-	let rel_x = mouse_x.saturating_sub(area.x).min(area.width.saturating_sub(1));
-	let rel_y = mouse_y.saturating_sub(area.y).min(area.height.saturating_sub(1));
-	let x_permille = if area.width <= 1 {
-		500
-	} else {
-		(rel_x as u32 * 1000 / area.width.saturating_sub(1) as u32) as u16
-	};
-	let y_permille = if area.height <= 1 {
-		500
-	} else {
-		(rel_y as u32 * 1000 / area.height.saturating_sub(1) as u32) as u16
-	};
-	state.ui_state.preview_zoom_anchor_permille = (x_permille.min(1000), y_permille.min(1000));
-}
-
 fn zoom_source_rect(
 	img_w: u32,
 	img_h: u32,
@@ -373,10 +500,10 @@ fn zoom_source_rect(
 		.max(1)
 		.min(img_h as u64) as u32;
 
-	let anchor_x = anchor_permille.0.min(1000) as u64;
-	let anchor_y = anchor_permille.1.min(1000) as u64;
-	let center_x = ((img_w.saturating_sub(1)) as u64 * anchor_x / 1000) as u32;
-	let center_y = ((img_h.saturating_sub(1)) as u64 * anchor_y / 1000) as u32;
+	let anchor_x = anchor_permille.0.min(ANCHOR_SCALE) as u64;
+	let anchor_y = anchor_permille.1.min(ANCHOR_SCALE) as u64;
+	let center_x = ((img_w.saturating_sub(1)) as u64 * anchor_x / ANCHOR_SCALE as u64) as u32;
+	let center_y = ((img_h.saturating_sub(1)) as u64 * anchor_y / ANCHOR_SCALE as u64) as u32;
 
 	let max_x = img_w.saturating_sub(source_w);
 	let max_y = img_h.saturating_sub(source_h);
@@ -442,7 +569,7 @@ mod tests {
 
 	#[test]
 	fn zoom_source_rect_is_centered_around_anchor() {
-		let (x, y, w, h) = zoom_source_rect(4000, 2000, 2000, 1000, 200, (500, 500));
+		let (x, y, w, h) = zoom_source_rect(4000, 2000, 2000, 1000, 200, (5000, 5000));
 		assert_eq!(w, 1000);
 		assert_eq!(h, 500);
 		assert_eq!(x, 1499);
@@ -451,11 +578,46 @@ mod tests {
 
 	#[test]
 	fn zoom_source_rect_is_clamped_on_edges() {
-		let (x, y, w, h) = zoom_source_rect(1000, 800, 600, 400, 200, (0, 1000));
+		let (x, y, w, h) = zoom_source_rect(1000, 800, 600, 400, 200, (0, 10_000));
 		assert_eq!(w, 300);
 		assert_eq!(h, 200);
 		assert_eq!(x, 0);
 		assert_eq!(y, 600);
+	}
+
+	#[test]
+	fn zoom_keeps_cursor_point_stable_across_step() {
+		let mut state = AppState::default();
+		state.ui_state.preview_content_area = Some(Rect::new(10, 20, 100, 50));
+		state.ui_state.fit_zoom_ratio = Some(100);
+		state.ui_state.zoom = ZoomLevel::Percent(200);
+		state.ui_state.preview_zoom_anchor_permille = (5000, 5000);
+		state.ui_state.focus = PaneFocus::Preview;
+		state.font_size = Some((10, 20));
+		state.raw_image = Some(Arc::new(DynamicImage::new_rgb8(4000, 2000)));
+
+		let before = zoom_source_rect(4000, 2000, 1000, 1000, 200, (5000, 5000));
+		let point_before = (before.0, before.1);
+
+		let event = Event::Mouse(MouseEvent {
+			kind: MouseEventKind::ScrollUp,
+			column: 10,
+			row: 20,
+			modifiers: KeyModifiers::empty(),
+		});
+
+		handle_zoom_shortcut(&mut state, &event);
+
+		let ZoomLevel::Percent(next_zoom) = state.ui_state.zoom else {
+			panic!("zoom level should remain Percent after scroll up");
+		};
+		assert_eq!(next_zoom, 201);
+
+		let after = zoom_source_rect(4000, 2000, 1000, 1000, next_zoom, state.ui_state.preview_zoom_anchor_permille);
+		let point_after = (after.0, after.1);
+
+		assert!(point_before.0.abs_diff(point_after.0) <= 1);
+		assert!(point_before.1.abs_diff(point_after.1) <= 1);
 	}
 
 	fn centered_in(container: Rect, fitted: Rect) -> Rect {

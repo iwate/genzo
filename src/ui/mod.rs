@@ -1,4 +1,5 @@
 pub mod control_panel;
+pub mod export_modal;
 pub mod filer;
 pub mod info_bar;
 pub mod layout;

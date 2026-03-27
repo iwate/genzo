@@ -24,6 +24,13 @@ fn main() {
 
     build.compile("raw");
 
+    // Ensure all targets (including `cargo test` harnesses) link the generated static lib.
+    println!("cargo:rustc-link-lib=static=raw");
+    println!(
+        "cargo:rustc-link-search=native={}",
+        std::env::var("OUT_DIR").expect("OUT_DIR is not set")
+    );
+
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR is not set"));
     // Find GCC include path for `include_next` resolution (needed on Debian/Ubuntu)
     let gcc_include = find_gcc_include_dir();

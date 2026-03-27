@@ -1,4 +1,5 @@
 use crate::app::{AppCommand, AppState, PaneFocus};
+use crate::develop::ExportFormat;
 use crate::ui::preview;
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use ratatui::{
@@ -34,8 +35,6 @@ pub fn render(frame: &mut Frame, state: &AppState, area: Rect) {
         let mut style = Style::default();
         if i == state.ui_state.menu_state.selected_menu && state.ui_state.focus == PaneFocus::Menu {
             style = style.bg(Color::Cyan).fg(Color::Black).add_modifier(Modifier::BOLD);
-        } else if matches!(*name, "Export") {
-            style = style.fg(Color::DarkGray);
         }
         spans.push(Span::styled(format!(" {} ", name), style));
         if i < TOP_MENUS.len() - 1 {
@@ -164,6 +163,8 @@ enum MenuAction {
     Quit,
     Save,
     Reset,
+    ExportJpeg,
+    ExportPng,
     ZoomIn,
     ZoomOut,
     ZoomFit,
@@ -190,6 +191,10 @@ fn current_menu_items(menu: usize) -> Option<Vec<MenuItemSpec>> {
             MenuItemSpec { label: "Fit to Pane", enabled: true, action: Some(MenuAction::ZoomFit) },
             MenuItemSpec { label: "Preview", enabled: true, action: Some(MenuAction::Preview) },
             MenuItemSpec { label: "Metadata", enabled: true, action: Some(MenuAction::Metadata) },
+        ]),
+        3 => Some(vec![
+            MenuItemSpec { label: "Export as JPG", enabled: true, action: Some(MenuAction::ExportJpeg) },
+            MenuItemSpec { label: "Export as PNG", enabled: true, action: Some(MenuAction::ExportPng) },
         ]),
         _ => None,
     }
@@ -230,6 +235,12 @@ fn apply_selected_action(state: &mut AppState) {
         Some(MenuAction::Metadata) => {
             state.ui_state.show_metadata_modal = true;
             state.ui_state.show_preview_modal = false;
+        }
+        Some(MenuAction::ExportJpeg) => {
+            state.pending_command = Some(AppCommand::OpenExportModal(ExportFormat::Jpeg));
+        }
+        Some(MenuAction::ExportPng) => {
+            state.pending_command = Some(AppCommand::OpenExportModal(ExportFormat::Png));
         }
         None => {}
     }

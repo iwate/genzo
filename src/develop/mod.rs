@@ -1,5 +1,6 @@
 pub mod params;
 pub mod decode;
+pub mod export;
 pub mod save;
 
 pub mod bindings {
@@ -16,5 +17,6 @@ pub mod bindings {
 }
 
 pub use params::DevelopParams;
+pub use params::{ExportFormat, ExportParams};
 #[allow(unused_imports)]
 pub use params::WhiteBalance;

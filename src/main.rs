@@ -1,10 +1,7 @@
-mod app;
-mod develop;
-mod ui;
-
-use app::{App, AppState, ZoomProtocolCache};
 use color_eyre::eyre::Result;
 use crossterm::{event::{DisableMouseCapture, EnableMouseCapture}, execute};
+use genzo::app::{App, AppState, DevelopMessage, ZoomProtocolCache};
+use genzo::ui;
 use ratatui_image::{picker::Picker, thread::ResizeRequest};
 use std::{env, io::stdout, path::{Path, PathBuf}};
 use tokio::sync::mpsc::unbounded_channel;
@@ -18,7 +15,7 @@ async fn main() -> Result<()> {
 
     let picker = Picker::from_query_stdio()?;
     let (tx_resize, rx_resize) = unbounded_channel::<ResizeRequest>();
-    let (tx_develop, rx_develop) = unbounded_channel::<app::DevelopMessage>();
+    let (tx_develop, rx_develop) = unbounded_channel::<DevelopMessage>();
     let (tx_zoom, rx_zoom) = unbounded_channel::<ZoomProtocolCache>();
     let app = App::new(state, picker, tx_resize, rx_resize, tx_develop, rx_develop, tx_zoom, rx_zoom);
 

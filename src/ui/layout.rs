@@ -4,7 +4,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
 };
 
-use super::{control_panel, filer, info_bar, menu, metadata_modal, preview};
+use super::{control_panel, export_modal, filer, info_bar, menu, metadata_modal, preview};
 
 pub const WIDE_THRESHOLD: u16 = 100;
 
@@ -88,6 +88,10 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
 
     if state.ui_state.show_metadata_modal {
         metadata_modal::render(frame, state, full);
+    }
+
+    if state.ui_state.show_export_modal {
+        export_modal::render(frame, state, full);
     }
 }
 

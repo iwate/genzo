@@ -1,5 +1,5 @@
-use crate::develop::{DevelopParams, decode, save};
-use crate::ui::{self, control_panel, filer, menu, metadata_modal, preview};
+use crate::develop::{DevelopParams, ExportFormat, decode, export, save};
+use crate::ui::{self, control_panel, export_modal, filer, menu, metadata_modal, preview};
 use crate::ui::{info_bar::ExifInfo, menu::MenuState};
 use color_eyre::eyre::Result;
 use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
@@ -23,6 +23,8 @@ use tokio::{
 #[derive(Debug)]
 pub enum DevelopMessage {
     Success { result: decode::DecodeResult, source: DevelopSource },
+    Saved,
+    Exported(PathBuf),
     Error(String),
 }
 
@@ -39,6 +41,8 @@ pub enum DevelopSource {
 pub enum AppCommand {
     SaveParams,
     ResetParams,
+    OpenExportModal(ExportFormat),
+    ConfirmExport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +79,7 @@ pub struct UiState {
     pub menu_state: MenuState,
     pub show_metadata_modal: bool,
     pub show_preview_modal: bool,
+    pub show_export_modal: bool,
     pub metadata_scroll: usize,
     pub metadata_search: Option<String>,
     pub zoom: ZoomLevel,
@@ -93,6 +98,7 @@ impl Default for UiState {
             menu_state: MenuState::default(),
             show_metadata_modal: false,
             show_preview_modal: false,
+            show_export_modal: false,
             metadata_scroll: 0,
             metadata_search: None,
             zoom: ZoomLevel::Fit,
@@ -123,6 +129,7 @@ pub struct AppState {
     pub developing: bool,
     pub control_panel_state: control_panel::ControlPanelState,
     pub pending_command: Option<AppCommand>,
+    pub export_modal_state: export_modal::ExportModalState,
     pub ui_state: UiState,
 }
 
@@ -147,6 +154,7 @@ impl Default for AppState {
             developing: false,
             control_panel_state: control_panel::ControlPanelState::new(&DevelopParams::default()),
             pending_command: None,
+            export_modal_state: export_modal::ExportModalState::default(),
             ui_state: UiState::default(),
         }
     }
@@ -286,6 +294,7 @@ impl App {
                 KeyCode::Esc => {
                     self.state.ui_state.show_metadata_modal = false;
                     self.state.ui_state.show_preview_modal = false;
+                    self.state.ui_state.show_export_modal = false;
                     self.state.ui_state.menu_state.open = false;
                     self.state.ui_state.focus = PaneFocus::Preview;
                     return;
@@ -322,6 +331,11 @@ impl App {
 
         if self.state.ui_state.show_metadata_modal {
             metadata_modal::handle_event(&mut self.state, &event);
+            return;
+        }
+
+        if self.state.ui_state.show_export_modal {
+            export_modal::handle_event(&mut self.state, &event);
             return;
         }
 
@@ -386,12 +400,16 @@ impl App {
                     self.start_develop(pending);
                 }
             }
+            DevelopMessage::Saved => {
+                self.state.ui_state.status_message = "Saved".to_string();
+            }
+            DevelopMessage::Exported(path) => {
+                self.state.ui_state.show_export_modal = false;
+                self.state.ui_state.status_message =
+                    format!("Exported: {}", path.to_string_lossy());
+            }
             DevelopMessage::Error(err) => {
-                if err == "__saved__" {
-                    self.state.ui_state.status_message = "Saved".to_string();
-                } else {
-                    self.state.ui_state.status_message = format!("Error: {}", err);
-                }
+                self.state.ui_state.status_message = format!("Error: {}", err);
                 self.state.developing = false;
 
                 // Still retry pending if any.
@@ -570,11 +588,7 @@ impl App {
                 tokio::spawn(async move {
                     match save::save_params_to_dng_async(path, params).await {
                         Ok(()) => {
-                            // Reuse the develop channel to signal save result.
-                            // We send a sentinel — not a real decode, just status update.
-                            // Use a tiny empty DevelopMessage::Error with a "Saved" sentinal:
-                            // Actually encode success via Error with special prefix.
-                            let _ = tx.send(DevelopMessage::Error("__saved__".to_string()));
+                            let _ = tx.send(DevelopMessage::Saved);
                         }
                         Err(e) => {
                             let _ = tx.send(DevelopMessage::Error(format!("Save error: {}", e)));
@@ -589,6 +603,48 @@ impl App {
                 self.state.control_panel_state =
                     control_panel::ControlPanelState::new(&reset);
                 self.request_develop(reset);
+            }
+            AppCommand::OpenExportModal(format) => {
+                export_modal::open_for_file(&mut self.state, format);
+            }
+            AppCommand::ConfirmExport => {
+                let Some(raw_image) = self.state.raw_image.clone() else {
+                    self.state.ui_state.status_message =
+                        "Error: no rendered image to export".to_string();
+                    return;
+                };
+
+                let mut params = self.state.export_modal_state.params.clone();
+                params.clamp_in_place();
+                self.state.export_modal_state.params = params.clone();
+
+                let output_path = match export::build_output_path(&params) {
+                    Ok(path) => path,
+                    Err(err) => {
+                        self.state.ui_state.status_message =
+                            format!("Error: {}", err);
+                        return;
+                    }
+                };
+
+                if output_path.exists() && !params.overwrite_confirmed {
+                    self.state.ui_state.status_message =
+                        "Error: output exists (enable overwrite)".to_string();
+                    return;
+                }
+
+                let tx = self.tx_develop.clone();
+                self.state.ui_state.status_message = "Exporting...".to_string();
+                tokio::spawn(async move {
+                    match export::export_image_async(output_path.clone(), raw_image, params).await {
+                        Ok(()) => {
+                            let _ = tx.send(DevelopMessage::Exported(output_path));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(DevelopMessage::Error(format!("Export error: {}", err)));
+                        }
+                    }
+                });
             }
         }
     }

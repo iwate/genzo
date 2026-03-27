@@ -1,5 +1,6 @@
 use color_eyre::eyre::Result;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[allow(dead_code)]
@@ -42,6 +43,110 @@ pub const NOISE_REDUCTION_RANGE: ParamRange<u32> = ParamRange {
     step: 10,
     large_step: 100,
 };
+
+pub const JPEG_QUALITY_RANGE: ParamRange<u8> = ParamRange {
+    min: 1,
+    max: 100,
+    default: 85,
+    step: 1,
+    large_step: 5,
+};
+
+pub const PNG_COMPRESSION_RANGE: ParamRange<u8> = ParamRange {
+    min: 0,
+    max: 9,
+    default: 6,
+    step: 1,
+    large_step: 2,
+};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ExportFormat {
+    Jpeg,
+    Png,
+}
+
+impl ExportFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Jpeg => "jpg",
+            Self::Png => "png",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Jpeg => "JPG",
+            Self::Png => "PNG",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Jpeg => Self::Png,
+            Self::Png => Self::Jpeg,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        self.next()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExportParams {
+    pub output_dir: String,
+    pub file_name: String,
+    pub format: ExportFormat,
+    pub jpeg_quality: u8,
+    pub png_compression: u8,
+    pub overwrite_confirmed: bool,
+}
+
+impl Default for ExportParams {
+    fn default() -> Self {
+        Self {
+            output_dir: ".".to_string(),
+            file_name: "export".to_string(),
+            format: ExportFormat::Jpeg,
+            jpeg_quality: JPEG_QUALITY_RANGE.default,
+            png_compression: PNG_COMPRESSION_RANGE.default,
+            overwrite_confirmed: false,
+        }
+    }
+}
+
+impl ExportParams {
+    pub fn from_source_path(path: &Path, format: ExportFormat) -> Self {
+        let output_dir = path
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| ".".to_string());
+
+        let file_name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "export".to_string());
+
+        Self {
+            output_dir,
+            file_name,
+            format,
+            ..Self::default()
+        }
+    }
+
+    pub fn clamp_in_place(&mut self) {
+        self.jpeg_quality = self
+            .jpeg_quality
+            .clamp(JPEG_QUALITY_RANGE.min, JPEG_QUALITY_RANGE.max);
+        self.png_compression = self
+            .png_compression
+            .clamp(PNG_COMPRESSION_RANGE.min, PNG_COMPRESSION_RANGE.max);
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WhiteBalance {
@@ -204,5 +309,30 @@ mod tests {
         params.clamp_in_place();
         assert_eq!(params.exposure, EXPOSURE_RANGE.default);
         assert_eq!(params.white_balance.r, WHITE_BALANCE_RANGE.default);
+    }
+
+    #[test]
+    fn export_defaults_are_expected() {
+        let params = ExportParams::default();
+        assert_eq!(params.format, ExportFormat::Jpeg);
+        assert_eq!(params.jpeg_quality, 85);
+        assert_eq!(params.png_compression, 6);
+        assert!(!params.overwrite_confirmed);
+    }
+
+    #[test]
+    fn export_clamp_applies_limits() {
+        let mut params = ExportParams {
+            output_dir: ".".to_string(),
+            file_name: "x".to_string(),
+            format: ExportFormat::Png,
+            jpeg_quality: 0,
+            png_compression: 99,
+            overwrite_confirmed: false,
+        };
+
+        params.clamp_in_place();
+        assert_eq!(params.jpeg_quality, JPEG_QUALITY_RANGE.min);
+        assert_eq!(params.png_compression, PNG_COMPRESSION_RANGE.max);
     }
 }

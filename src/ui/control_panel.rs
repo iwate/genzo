@@ -3,7 +3,7 @@ use crate::develop::params::{
     DevelopParams, EXPOSURE_RANGE, HIGHLIGHT_RECOVERY_RANGE, NOISE_REDUCTION_RANGE,
     WHITE_BALANCE_RANGE,
 };
-use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -359,41 +359,81 @@ pub fn handle_event(
     state: &mut AppState,
     event: &Event,
 ) -> Option<ControlPanelAction> {
-    let Event::Key(key) = event else { return None };
-    if key.kind != KeyEventKind::Press {
-        return None;
-    }
-
     match state.ui_state.control_tab {
-        ControlTab::Params => handle_params_event(state, key),
-        ControlTab::Yaml => handle_yaml_event(state, key),
+        ControlTab::Params => handle_params_event(state, event),
+        ControlTab::Yaml => {
+            let Event::Key(key) = event else { return None };
+            if key.kind != KeyEventKind::Press {
+                return None;
+            }
+            handle_yaml_event(state, key)
+        }
     }
 }
 
 fn handle_params_event(
     state: &mut AppState,
-    key: &crossterm::event::KeyEvent,
+    event: &Event,
 ) -> Option<ControlPanelAction> {
-    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    match event {
+        Event::Key(key) if key.kind == KeyEventKind::Press => {
+            let shift = key.modifiers.contains(KeyModifiers::SHIFT);
 
-    match key.code {
-        // Navigate items
-        KeyCode::Up | KeyCode::Char('k') => {
-            if state.control_panel_state.selected_param_index > 0 {
-                state.control_panel_state.selected_param_index -= 1;
-            }
-            None
-        }
-        KeyCode::Down | KeyCode::Char('j') => {
-            if state.control_panel_state.selected_param_index < PARAM_COUNT - 1 {
-                state.control_panel_state.selected_param_index += 1;
-            }
-            None
-        }
+            match key.code {
+                // Navigate items
+                KeyCode::Up | KeyCode::Char('k') => {
+                    if state.control_panel_state.selected_param_index > 0 {
+                        state.control_panel_state.selected_param_index -= 1;
+                    }
+                    None
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if state.control_panel_state.selected_param_index < PARAM_COUNT - 1 {
+                        state.control_panel_state.selected_param_index += 1;
+                    }
+                    None
+                }
 
-        // Adjust value
-        KeyCode::Right | KeyCode::Char('l') => {
-            let changed = adjust_param(&mut state.params, state.control_panel_state.selected_param_index, if shift { StepSize::Large } else { StepSize::Small }, Direction::Up);
+                // Adjust value
+                KeyCode::Right | KeyCode::Char('l') => {
+                    let changed = adjust_param(&mut state.params, state.control_panel_state.selected_param_index, if shift { StepSize::Large } else { StepSize::Small }, Direction::Up);
+                    if changed {
+                        state.control_panel_state.sync_yaml_from_params(&state.params);
+                        Some(ControlPanelAction::RequestDevelop(state.params.clone()))
+                    } else {
+                        None
+                    }
+                }
+                KeyCode::Left | KeyCode::Char('h') => {
+                    let changed = adjust_param(&mut state.params, state.control_panel_state.selected_param_index, if shift { StepSize::Large } else { StepSize::Small }, Direction::Down);
+                    if changed {
+                        state.control_panel_state.sync_yaml_from_params(&state.params);
+                        Some(ControlPanelAction::RequestDevelop(state.params.clone()))
+                    } else {
+                        None
+                    }
+                }
+
+                // Reset to default
+                KeyCode::Char('0') => {
+                    reset_param(&mut state.params, state.control_panel_state.selected_param_index);
+                    state.control_panel_state.sync_yaml_from_params(&state.params);
+                    Some(ControlPanelAction::RequestDevelop(state.params.clone()))
+                }
+
+                _ => None,
+            }
+        }
+        Event::Mouse(mouse) => {
+            if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+                return None;
+            }
+            let Some((idx, ratio)) = slider_hit_test(state, mouse.column, mouse.row) else {
+                return None;
+            };
+
+            state.control_panel_state.selected_param_index = idx;
+            let changed = set_param_from_ratio(&mut state.params, idx, ratio);
             if changed {
                 state.control_panel_state.sync_yaml_from_params(&state.params);
                 Some(ControlPanelAction::RequestDevelop(state.params.clone()))
@@ -401,24 +441,143 @@ fn handle_params_event(
                 None
             }
         }
-        KeyCode::Left | KeyCode::Char('h') => {
-            let changed = adjust_param(&mut state.params, state.control_panel_state.selected_param_index, if shift { StepSize::Large } else { StepSize::Small }, Direction::Down);
-            if changed {
-                state.control_panel_state.sync_yaml_from_params(&state.params);
-                Some(ControlPanelAction::RequestDevelop(state.params.clone()))
-            } else {
-                None
-            }
-        }
-
-        // Reset to default
-        KeyCode::Char('0') => {
-            reset_param(&mut state.params, state.control_panel_state.selected_param_index);
-            state.control_panel_state.sync_yaml_from_params(&state.params);
-            Some(ControlPanelAction::RequestDevelop(state.params.clone()))
-        }
-
         _ => None,
+    }
+}
+
+fn slider_hit_test(state: &AppState, column: u16, row: u16) -> Option<(usize, f64)> {
+    let area = state.ui_state.control_panel_area?;
+    if area.width < 3 || area.height < 3 {
+        return None;
+    }
+
+    let outer_inner = Rect::new(
+        area.x + 1,
+        area.y + 1,
+        area.width.saturating_sub(2),
+        area.height.saturating_sub(2),
+    );
+    if outer_inner.height < 2 {
+        return None;
+    }
+
+    // Skip tab header line.
+    let content = Rect::new(
+        outer_inner.x,
+        outer_inner.y + 1,
+        outer_inner.width,
+        outer_inner.height.saturating_sub(1),
+    );
+    if content.width < 3 || content.height == 0 {
+        return None;
+    }
+
+    if column < content.x
+        || column >= content.x + content.width
+        || row < content.y
+        || row >= content.y + content.height
+    {
+        return None;
+    }
+
+    let mut y = content.y;
+
+    // Exposure slider row is block inner row (block y + 1).
+    if content.height >= 3 {
+        if row == y + 1 {
+            let ratio = ratio_from_column(column, content.x + 1, content.width.saturating_sub(2));
+            return Some((0, ratio));
+        }
+        y += 3;
+    }
+
+    if content.height >= y.saturating_sub(content.y) + 3 {
+        if row == y + 1 {
+            let ratio = ratio_from_column(column, content.x + 1, content.width.saturating_sub(2));
+            return Some((1, ratio));
+        }
+        y += 3;
+    }
+
+    // White balance block height matches render path.
+    let wb_height = (4_u16 * 2) + 2;
+    if content.height >= y.saturating_sub(content.y) + wb_height {
+        let wb_inner_x = content.x + 1;
+        let wb_inner_width = content.width.saturating_sub(2);
+        for ch in 0..4_u16 {
+            let slider_row = y + 1 + ch * 2 + 1;
+            if row == slider_row {
+                let ratio = ratio_from_column(column, wb_inner_x, wb_inner_width);
+                return Some(((2 + ch) as usize, ratio));
+            }
+        }
+        y += wb_height;
+    }
+
+    if content.height >= y.saturating_sub(content.y) + 3 {
+        if row == y + 1 {
+            let ratio = ratio_from_column(column, content.x + 1, content.width.saturating_sub(2));
+            return Some((6, ratio));
+        }
+    }
+
+    None
+}
+
+fn ratio_from_column(column: u16, track_x: u16, track_width: u16) -> f64 {
+    if track_width <= 1 {
+        return 0.0;
+    }
+    let left = track_x;
+    let right = track_x + track_width - 1;
+    let c = column.clamp(left, right);
+    let numerator = f64::from(c.saturating_sub(left));
+    let denominator = f64::from(track_width - 1);
+    (numerator / denominator).clamp(0.0, 1.0)
+}
+
+fn set_param_from_ratio(params: &mut DevelopParams, idx: usize, ratio: f64) -> bool {
+    let r = ratio.clamp(0.0, 1.0);
+    match idx {
+        0 => {
+            let old = params.exposure;
+            let v = EXPOSURE_RANGE.min + r * (EXPOSURE_RANGE.max - EXPOSURE_RANGE.min);
+            params.exposure = (v / EXPOSURE_RANGE.step).round() * EXPOSURE_RANGE.step;
+            params.exposure = params.exposure.clamp(EXPOSURE_RANGE.min, EXPOSURE_RANGE.max);
+            (params.exposure - old).abs() > 1e-9
+        }
+        1 => {
+            let old = params.highlight_recovery;
+            let span = (HIGHLIGHT_RECOVERY_RANGE.max - HIGHLIGHT_RECOVERY_RANGE.min) as f64;
+            let v = HIGHLIGHT_RECOVERY_RANGE.min as f64 + r * span;
+            params.highlight_recovery = v.round() as i32;
+            params.highlight_recovery = params
+                .highlight_recovery
+                .clamp(HIGHLIGHT_RECOVERY_RANGE.min, HIGHLIGHT_RECOVERY_RANGE.max);
+            params.highlight_recovery != old
+        }
+        2 | 3 | 4 | 5 => {
+            let channel = wb_channel_mut(params, idx);
+            let old = *channel;
+            let min = WHITE_BALANCE_RANGE.min as f64;
+            let max = WHITE_BALANCE_RANGE.max as f64;
+            let step = WHITE_BALANCE_RANGE.step as f64;
+            let v = min + r * (max - min);
+            let quantized = (v / step).round() * step;
+            *channel = quantized.clamp(min, max) as f32;
+            (*channel - old).abs() > f32::EPSILON
+        }
+        6 => {
+            let old = params.noise_reduction;
+            let min = NOISE_REDUCTION_RANGE.min as f64;
+            let max = NOISE_REDUCTION_RANGE.max as f64;
+            let step = NOISE_REDUCTION_RANGE.step as f64;
+            let v = min + r * (max - min);
+            let quantized = (v / step).round() * step;
+            params.noise_reduction = quantized.clamp(min, max).round() as u32;
+            params.noise_reduction != old
+        }
+        _ => false,
     }
 }
 
@@ -635,6 +794,7 @@ fn wb_channel_mut(params: &mut DevelopParams, idx: usize) -> &mut f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::event::MouseEvent;
 
     fn make_state() -> AppState {
         AppState::default()
@@ -650,6 +810,15 @@ mod tests {
 
     fn key_ctrl(code: KeyCode) -> Event {
         Event::Key(crossterm::event::KeyEvent::new(code, KeyModifiers::CONTROL))
+    }
+
+    fn mouse_left_down(column: u16, row: u16) -> Event {
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
     }
 
     #[test]
@@ -758,5 +927,22 @@ mod tests {
         // YAML buffer should reflect the updated exposure
         let yaml_str = state.control_panel_state.yaml_as_string();
         assert!(yaml_str.contains("exposure:"));
+    }
+
+    #[test]
+    fn mouse_click_on_exposure_slider_updates_value() {
+        let mut state = make_state();
+        state.ui_state.focus = PaneFocus::ControlPanel;
+        state.ui_state.control_tab = ControlTab::Params;
+        state.ui_state.control_panel_area = Some(Rect::new(10, 2, 30, 25));
+
+        // Exposure slider row: area.y + 1(outer inner) + 1(tab) + 1(block inner slider)
+        let slider_row = 2 + 1 + 1 + 1;
+        let slider_col = 10 + 1 + 12;
+        let action = handle_event(&mut state, &mouse_left_down(slider_col, slider_row));
+
+        assert!(matches!(action, Some(ControlPanelAction::RequestDevelop(_))));
+        assert_eq!(state.control_panel_state.selected_param_index, 0);
+        assert!(state.params.exposure > EXPOSURE_RANGE.min);
     }
 }

@@ -61,12 +61,13 @@ pub fn render(frame: &mut Frame, state: &mut AppState, area: Option<Rect>) {
 		let zoom = zoom_percent(&state.ui_state.zoom, state.ui_state.fit_zoom_ratio);
 		if zoom > fit_ratio {
 			if let Some(cache) = &state.zoom_protocol_cache {
-				if cache.image_revision == state.image_revision {
-					frame.render_widget(Image::new(&cache.protocol), content_area);
-					return;
-				}
+				// Use the cache even if stale (old image/params) so we don't flash back to
+				// fit view while the new zoom protocol is computing in the background.
+				// The cache is replaced atomically once the new one arrives.
+				frame.render_widget(Image::new(&cache.protocol), content_area);
+				return;
 			}
-			// No cache yet: fall through to stateful fit view while compute is in flight
+			// No cache yet (first zoom): fall through to fit view while compute is in flight.
 		}
 
 		let resize = resize_mode(state.ui_state.zoom, fit_ratio);

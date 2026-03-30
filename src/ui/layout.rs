@@ -72,6 +72,7 @@ pub fn calc_layout(area: Rect) -> AppLayout {
 pub fn render(frame: &mut Frame, state: &mut AppState) {
     let full = frame.area();
     let layout = calc_layout(full);
+    state.ui_state.menu_area = Some(layout.menu_bar);
     state.ui_state.filer_area = Some(layout.filer);
     state.ui_state.control_panel_area = Some(layout.control_panel);
 

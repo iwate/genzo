@@ -78,6 +78,7 @@ pub struct UiState {
     pub focus: PaneFocus,
     pub control_tab: ControlTab,
     pub menu_state: MenuState,
+    pub menu_area: Option<Rect>,
     pub show_metadata_modal: bool,
     pub show_preview_modal: bool,
     pub show_export_modal: bool,
@@ -98,6 +99,7 @@ impl Default for UiState {
             focus: PaneFocus::Filer,
             control_tab: ControlTab::Params,
             menu_state: MenuState::default(),
+            menu_area: None,
             show_metadata_modal: false,
             show_preview_modal: false,
             show_export_modal: false,
@@ -346,8 +348,12 @@ impl App {
             return;
         }
 
+        if menu::handle_event(&mut self.state, &event) {
+            return;
+        }
+
         match self.state.ui_state.focus {
-            PaneFocus::Menu => menu::handle_event(&mut self.state, &event),
+            PaneFocus::Menu => {}
             PaneFocus::Filer => {
                 if let Some(action) = filer::handle_event(&mut self.state, &event) {
                     self.handle_file_action(action);

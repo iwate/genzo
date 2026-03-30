@@ -1,7 +1,7 @@
 use crate::app::{AppCommand, AppState, PaneFocus};
 use crate::develop::ExportFormat;
 use crate::ui::preview;
-use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
+use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -54,12 +54,16 @@ pub fn render_dropdown(frame: &mut Frame, state: &AppState, full_area: Rect) {
         return;
     };
 
-    let popup = Rect::new(
-        full_area.x.saturating_add((state.ui_state.menu_state.selected_menu as u16) * 8),
-        full_area.y.saturating_add(1),
-        22,
-        items.len() as u16 + 2,
-    );
+    let Some(popup) = dropdown_rect(state).or_else(|| {
+        Some(Rect::new(
+            full_area.x.saturating_add((state.ui_state.menu_state.selected_menu as u16) * 8),
+            full_area.y.saturating_add(1),
+            22,
+            items.len() as u16 + 2,
+        ))
+    }) else {
+        return;
+    };
 
     let list_items: Vec<ListItem<'_>> = items
         .iter()
@@ -86,18 +90,20 @@ pub fn render_dropdown(frame: &mut Frame, state: &AppState, full_area: Rect) {
     frame.render_stateful_widget(list, popup, &mut list_state);
 }
 
-pub fn handle_event(state: &mut AppState, event: &Event) {
+pub fn handle_event(state: &mut AppState, event: &Event) -> bool {
     match event {
-        Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
+        Event::Key(key) if state.ui_state.focus == PaneFocus::Menu && key.kind == KeyEventKind::Press => match key.code {
             KeyCode::Left | KeyCode::Char('h') => {
                 state.ui_state.menu_state.selected_menu =
                     state.ui_state.menu_state.selected_menu.saturating_sub(1);
                 state.ui_state.menu_state.selected_item = 0;
+                true
             }
             KeyCode::Right | KeyCode::Char('l') => {
                 state.ui_state.menu_state.selected_menu =
                     (state.ui_state.menu_state.selected_menu + 1).min(TOP_MENUS.len() - 1);
                 state.ui_state.menu_state.selected_item = 0;
+                true
             }
             KeyCode::Enter | KeyCode::Char(' ') => {
                 if state.ui_state.menu_state.open {
@@ -105,6 +111,7 @@ pub fn handle_event(state: &mut AppState, event: &Event) {
                 } else {
                     state.ui_state.menu_state.open = true;
                 }
+                true
             }
             KeyCode::Down => {
                 if state.ui_state.menu_state.open {
@@ -116,10 +123,12 @@ pub fn handle_event(state: &mut AppState, event: &Event) {
                 } else {
                     state.ui_state.menu_state.open = true;
                 }
+                true
             }
             KeyCode::Up | KeyCode::Char('k') => {
                 state.ui_state.menu_state.selected_item =
                     state.ui_state.menu_state.selected_item.saturating_sub(1);
+                true
             }
             KeyCode::Char('j') => {
                 if let Some(items) = current_menu_items(state.ui_state.menu_state.selected_menu) {
@@ -127,29 +136,96 @@ pub fn handle_event(state: &mut AppState, event: &Event) {
                     state.ui_state.menu_state.selected_item =
                         (state.ui_state.menu_state.selected_item + 1).min(max);
                 }
+                true
             }
             KeyCode::Esc => {
                 state.ui_state.menu_state.open = false;
                 state.ui_state.focus = PaneFocus::Preview;
+                true
             }
-            _ => {}
+            _ => false
         },
-        Event::Mouse(mouse) => {
-            if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
-                if mouse.row == 0 {
-                    let col = mouse.column as usize;
-                    let idx = (col / 8).min(TOP_MENUS.len() - 1);
-                    state.ui_state.menu_state.selected_menu = idx;
-                    state.ui_state.menu_state.selected_item = 0;
-                    state.ui_state.menu_state.open = !state.ui_state.menu_state.open;
-                    state.ui_state.focus = PaneFocus::Menu;
-                } else {
-                    state.ui_state.menu_state.open = false;
-                }
-            }
-        }
-        _ => {}
+        Event::Mouse(mouse) => handle_mouse_event(state, mouse),
+        _ => false,
     }
+}
+
+fn handle_mouse_event(state: &mut AppState, mouse: &MouseEvent) -> bool {
+    if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+        return false;
+    }
+
+    if let Some(menu_area) = state.ui_state.menu_area {
+        if let Some(index) = menu_index_at(menu_area, mouse.column, mouse.row) {
+            let same_menu = state.ui_state.menu_state.selected_menu == index;
+            let was_open = state.ui_state.menu_state.open;
+            state.ui_state.menu_state.selected_menu = index;
+            state.ui_state.menu_state.selected_item = 0;
+            state.ui_state.menu_state.open = !(was_open && same_menu);
+            state.ui_state.focus = PaneFocus::Menu;
+            return true;
+        }
+    }
+
+    if state.ui_state.menu_state.open {
+        if let Some(index) = dropdown_item_at(state, mouse.column, mouse.row) {
+            state.ui_state.menu_state.selected_item = index;
+            apply_selected_action(state);
+            return true;
+        }
+        state.ui_state.menu_state.open = false;
+    }
+
+    false
+}
+
+fn menu_index_at(area: Rect, column: u16, row: u16) -> Option<usize> {
+    if row < area.y || row >= area.y.saturating_add(area.height) {
+        return None;
+    }
+
+    top_menu_rects(area)
+        .iter()
+        .position(|rect| column >= rect.x && column < rect.x.saturating_add(rect.width))
+}
+
+fn dropdown_item_at(state: &AppState, column: u16, row: u16) -> Option<usize> {
+    let popup = dropdown_rect(state)?;
+    let in_x = column > popup.x && column < popup.x.saturating_add(popup.width).saturating_sub(1);
+    let in_y = row > popup.y && row < popup.y.saturating_add(popup.height).saturating_sub(1);
+    if !in_x || !in_y {
+        return None;
+    }
+
+    let index = usize::from(row.saturating_sub(popup.y + 1));
+    let items = current_menu_items(state.ui_state.menu_state.selected_menu)?;
+    (index < items.len()).then_some(index)
+}
+
+fn dropdown_rect(state: &AppState) -> Option<Rect> {
+    let area = state.ui_state.menu_area?;
+    let menu_rect = *top_menu_rects(area)
+        .get(state.ui_state.menu_state.selected_menu)?;
+    let items = current_menu_items(state.ui_state.menu_state.selected_menu)?;
+    Some(Rect::new(
+        menu_rect.x,
+        area.y.saturating_add(1),
+        22,
+        items.len() as u16 + 2,
+    ))
+}
+
+fn top_menu_rects(area: Rect) -> Vec<Rect> {
+    let mut x = area.x;
+    let mut rects = Vec::with_capacity(TOP_MENUS.len());
+
+    for name in TOP_MENUS {
+        let width = (name.len() as u16).saturating_add(2);
+        rects.push(Rect::new(x, area.y, width, area.height.max(1)));
+        x = x.saturating_add(width + 1);
+    }
+
+    rects
 }
 
 struct MenuItemSpec {
@@ -257,7 +333,16 @@ fn list_state(selected: usize) -> ratatui::widgets::ListState {
 mod tests {
     use super::*;
     use crate::app::AppState;
-    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent};
+
+    fn mouse_left_down(column: u16, row: u16) -> Event {
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    }
 
     #[test]
     fn file_quit_action_stops_app() {
@@ -291,5 +376,35 @@ mod tests {
 
         assert!(state.running);
         assert!(state.ui_state.menu_state.open);
+    }
+
+    #[test]
+    fn mouse_click_opens_menu_without_menu_focus() {
+        let mut state = AppState::default();
+        state.ui_state.focus = PaneFocus::Filer;
+        state.ui_state.menu_area = Some(Rect::new(0, 0, 40, 1));
+
+        let handled = handle_event(&mut state, &mouse_left_down(2, 0));
+
+        assert!(handled);
+        assert_eq!(state.ui_state.focus, PaneFocus::Menu);
+        assert!(state.ui_state.menu_state.open);
+        assert_eq!(state.ui_state.menu_state.selected_menu, 0);
+    }
+
+    #[test]
+    fn mouse_click_dropdown_item_executes_action() {
+        let mut state = AppState::default();
+        state.ui_state.focus = PaneFocus::Filer;
+        state.ui_state.menu_area = Some(Rect::new(0, 0, 40, 1));
+        state.ui_state.menu_state.open = true;
+        state.ui_state.menu_state.selected_menu = 2;
+
+        let handled = handle_event(&mut state, &mouse_left_down(16, 5));
+
+        assert!(handled);
+        assert!(state.ui_state.show_preview_modal);
+        assert!(!state.ui_state.show_metadata_modal);
+        assert!(!state.ui_state.menu_state.open);
     }
 }

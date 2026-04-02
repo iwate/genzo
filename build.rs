@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 fn main() {
+    let target = std::env::var("TARGET").unwrap_or_default();
     let libraw_root = PathBuf::from("lib/LibRaw");
     let src_root = libraw_root.join("src");
 
@@ -18,6 +19,14 @@ fn main() {
     build.define("LIBRAW_NODLL", None);
     build.warnings(false);
 
+    // When cross-compiling for Windows GNU, force MinGW toolchain binaries.
+    if target.contains("windows-gnu") {
+        build.compiler("x86_64-w64-mingw32-g++");
+        build.define("_USE_MATH_DEFINES", None);
+        // Statically link C++ standard library to avoid libstdc++-6.dll dependency
+        build.flag("-static-libstdc++");
+    }
+
     for file in cpp_files {
         build.file(file);
     }
@@ -31,12 +40,23 @@ fn main() {
         std::env::var("OUT_DIR").expect("OUT_DIR is not set")
     );
 
+    // For Windows GNU target, ensure C++ standard library is statically linked
+    if target.contains("windows-gnu") {
+        println!("cargo:rustc-link-arg=-static-libgcc");
+        println!("cargo:rustc-link-arg=-static-libstdc++");
+    }
+
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR is not set"));
     // Find GCC include path for `include_next` resolution (needed on Debian/Ubuntu)
-    let gcc_include = find_gcc_include_dir();
+    let gcc_include = if target.contains("windows-gnu") {
+        find_gcc_include_dir("x86_64-w64-mingw32-gcc")
+    } else {
+        find_gcc_include_dir("gcc")
+    };
 
     let mut builder = bindgen::Builder::default()
         .header("lib/LibRaw/libraw/libraw.h")
+        .clang_arg(format!("--target={target}"))
         .clang_arg("-Ilib/LibRaw")
         .allowlist_function("libraw_.*")
         .allowlist_type("libraw_.*")
@@ -72,9 +92,9 @@ fn collect_cpp_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Find the GCC private include directory (provides `limits.h` for `#include_next`).
-fn find_gcc_include_dir() -> Option<String> {
-    // Try `gcc -print-file-name=include` to find the private include path.
-    let output = std::process::Command::new("gcc")
+fn find_gcc_include_dir(gcc_bin: &str) -> Option<String> {
+    // Try `<gcc> -print-file-name=include` to find the private include path.
+    let output = std::process::Command::new(gcc_bin)
         .arg("-print-file-name=include")
         .output()
         .ok()?;

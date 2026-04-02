@@ -12,3 +12,8 @@ debug = 0
 incremental = true
 codegen-units = 256
 debug = 1
+
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+ar = "x86_64-w64-mingw32-ar"
+rustflags = ["-C", "link-arg=-static-libstdc++"]

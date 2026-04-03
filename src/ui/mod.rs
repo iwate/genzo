@@ -6,6 +6,7 @@ pub mod layout;
 pub mod menu;
 pub mod metadata_modal;
 pub mod preview;
+pub mod settings_modal;
 
 use crate::app::AppState;
 use ratatui::Frame;

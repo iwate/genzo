@@ -4,7 +4,9 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
 };
 
-use super::{control_panel, export_modal, filer, info_bar, menu, metadata_modal, preview};
+use super::{
+    control_panel, export_modal, filer, info_bar, menu, metadata_modal, preview, settings_modal,
+};
 
 pub const WIDE_THRESHOLD: u16 = 100;
 
@@ -72,6 +74,7 @@ pub fn calc_layout(area: Rect) -> AppLayout {
 pub fn render(frame: &mut Frame, state: &mut AppState) {
     let full = frame.area();
     let layout = calc_layout(full);
+    state.ui_state.frame_area = Some(full);
     state.ui_state.menu_area = Some(layout.menu_bar);
     state.ui_state.filer_area = Some(layout.filer);
     state.ui_state.control_panel_area = Some(layout.control_panel);
@@ -94,6 +97,10 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
 
     if state.ui_state.show_export_modal {
         export_modal::render(frame, state, full);
+    }
+
+    if state.ui_state.show_settings_modal {
+        settings_modal::render(frame, state, full);
     }
 }
 

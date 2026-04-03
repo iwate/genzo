@@ -1,5 +1,7 @@
 use crate::develop::{DevelopParams, ExportFormat, decode, export, save};
-use crate::ui::{self, control_panel, export_modal, filer, menu, metadata_modal, preview};
+use crate::ui::{
+    self, control_panel, export_modal, filer, menu, metadata_modal, preview, settings_modal,
+};
 use crate::ui::{info_bar::ExifInfo, menu::MenuState};
 use color_eyre::eyre::Result;
 use crossterm::event::{
@@ -15,7 +17,7 @@ use image::DynamicImage;
 use ratatui::DefaultTerminal;
 use ratatui::layout::Rect;
 use ratatui_image::{
-    picker::Picker,
+    picker::{Picker, ProtocolType},
     protocol::Protocol,
     thread::{ResizeRequest, ThreadProtocol},
 };
@@ -50,6 +52,7 @@ pub enum AppCommand {
     ResetParams,
     OpenExportModal(ExportFormat),
     ConfirmExport,
+    ApplyImageProtocol(ImageProtocolSetting),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +75,55 @@ pub enum ZoomLevel {
     Percent(u16),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageProtocolSetting {
+    Auto,
+    Halfblocks,
+    Sixel,
+    Kitty,
+    Iterm2,
+}
+
+impl ImageProtocolSetting {
+    pub const ALL: [Self; 5] = [
+        Self::Auto,
+        Self::Halfblocks,
+        Self::Sixel,
+        Self::Kitty,
+        Self::Iterm2,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Halfblocks => "Halfblocks",
+            Self::Sixel => "Sixel",
+            Self::Kitty => "Kitty",
+            Self::Iterm2 => "iTerm2",
+        }
+    }
+
+    pub fn effective_protocol(self, detected: ProtocolType) -> ProtocolType {
+        match self {
+            Self::Auto => detected,
+            Self::Halfblocks => ProtocolType::Halfblocks,
+            Self::Sixel => ProtocolType::Sixel,
+            Self::Kitty => ProtocolType::Kitty,
+            Self::Iterm2 => ProtocolType::Iterm2,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Auto => 0,
+            Self::Halfblocks => 1,
+            Self::Sixel => 2,
+            Self::Kitty => 3,
+            Self::Iterm2 => 4,
+        }
+    }
+}
+
 pub struct ZoomProtocolCache {
     pub image_revision: u64,
     pub zoom_percent: u16,
@@ -86,9 +138,11 @@ pub struct UiState {
     pub control_tab: ControlTab,
     pub menu_state: MenuState,
     pub menu_area: Option<Rect>,
+    pub frame_area: Option<Rect>,
     pub show_metadata_modal: bool,
     pub show_preview_modal: bool,
     pub show_export_modal: bool,
+    pub show_settings_modal: bool,
     pub metadata_scroll: usize,
     pub metadata_search: Option<String>,
     pub zoom: ZoomLevel,
@@ -107,9 +161,11 @@ impl Default for UiState {
             control_tab: ControlTab::Params,
             menu_state: MenuState::default(),
             menu_area: None,
+            frame_area: None,
             show_metadata_modal: false,
             show_preview_modal: false,
             show_export_modal: false,
+            show_settings_modal: false,
             metadata_scroll: 0,
             metadata_search: None,
             zoom: ZoomLevel::Fit,
@@ -130,6 +186,8 @@ pub struct AppState {
     pub file_tree: filer::FileTree,
     pub selected_file: Option<PathBuf>,
     pub picker: Option<Picker>,
+    pub detected_protocol: ProtocolType,
+    pub image_protocol: ImageProtocolSetting,
     pub font_size: Option<(u16, u16)>,
     pub raw_image: Option<Arc<DynamicImage>>,
     pub image_revision: u64,
@@ -143,6 +201,7 @@ pub struct AppState {
     pub control_panel_state: control_panel::ControlPanelState,
     pub pending_command: Option<AppCommand>,
     pub export_modal_state: export_modal::ExportModalState,
+    pub settings_modal_state: settings_modal::SettingsModalState,
     pub ui_state: UiState,
 }
 
@@ -156,6 +215,8 @@ impl Default for AppState {
             file_tree: filer::FileTree::default(),
             selected_file: None,
             picker: None,
+            detected_protocol: ProtocolType::Halfblocks,
+            image_protocol: ImageProtocolSetting::Auto,
             font_size: None,
             raw_image: None,
             image_revision: 0,
@@ -169,6 +230,7 @@ impl Default for AppState {
             control_panel_state: control_panel::ControlPanelState::new(&DevelopParams::default()),
             pending_command: None,
             export_modal_state: export_modal::ExportModalState::default(),
+            settings_modal_state: settings_modal::SettingsModalState::default(),
             ui_state: UiState::default(),
         }
     }
@@ -201,6 +263,8 @@ impl App {
         tx_zoom: UnboundedSender<ZoomProtocolCache>,
         rx_zoom: UnboundedReceiver<ZoomProtocolCache>,
     ) -> Self {
+        state.detected_protocol = picker.protocol_type();
+        state.settings_modal_state.selected_protocol = state.image_protocol;
         state.picker = Some(picker.clone());
         state.font_size = Some(picker.font_size());
         let (tx_debounce, rx_debounce) = tokio::sync::mpsc::unbounded_channel();
@@ -311,6 +375,7 @@ impl App {
                     self.state.ui_state.show_metadata_modal = false;
                     self.state.ui_state.show_preview_modal = false;
                     self.state.ui_state.show_export_modal = false;
+                    self.state.ui_state.show_settings_modal = false;
                     self.state.ui_state.menu_state.open = false;
                     self.state.ui_state.focus = PaneFocus::Preview;
                     return;
@@ -327,6 +392,8 @@ impl App {
                         self.state.ui_state.show_metadata_modal = next;
                         if next {
                             self.state.ui_state.show_preview_modal = false;
+                            self.state.ui_state.show_export_modal = false;
+                            self.state.ui_state.show_settings_modal = false;
                             self.state.ui_state.menu_state.open = false;
                         }
                         return;
@@ -336,6 +403,8 @@ impl App {
                         self.state.ui_state.show_preview_modal = next;
                         if next {
                             self.state.ui_state.show_metadata_modal = false;
+                            self.state.ui_state.show_export_modal = false;
+                            self.state.ui_state.show_settings_modal = false;
                             self.state.ui_state.menu_state.open = false;
                         }
                         return;
@@ -347,6 +416,11 @@ impl App {
 
         if self.state.ui_state.show_metadata_modal {
             metadata_modal::handle_event(&mut self.state, &event);
+            return;
+        }
+
+        if self.state.ui_state.show_settings_modal {
+            settings_modal::handle_event(&mut self.state, &event);
             return;
         }
 
@@ -614,6 +688,41 @@ impl App {
         });
     }
 
+    fn apply_image_protocol(&mut self, selection: ImageProtocolSetting) {
+        self.state.image_protocol = selection;
+        self.state.settings_modal_state.selected_protocol = selection;
+
+        let protocol = selection.effective_protocol(self.state.detected_protocol);
+        self.picker.set_protocol_type(protocol);
+        self.state.picker = Some(self.picker.clone());
+
+        if let Some(handle) = self.zoom_task_abort.take() {
+            handle.abort();
+        }
+        self.state.zoom_protocol_cache = None;
+        self.state.preview_protocol = None;
+
+        if let Some(image) = self.state.raw_image.clone() {
+            preview::set_preview_image(
+                &mut self.state,
+                image,
+                &self.picker,
+                self.tx_resize.clone(),
+            );
+        }
+
+        self.state.ui_state.show_settings_modal = false;
+        self.state.ui_state.status_message = format!(
+            "Protocol: {}",
+            match selection {
+                ImageProtocolSetting::Auto => {
+                    return_auto_label(self.state.detected_protocol)
+                }
+                _ => selection.label().to_string(),
+            }
+        );
+    }
+
     fn handle_app_command(&mut self, cmd: AppCommand) {
         match cmd {
             AppCommand::SaveParams => {
@@ -685,7 +794,23 @@ impl App {
                     }
                 });
             }
+            AppCommand::ApplyImageProtocol(selection) => {
+                self.apply_image_protocol(selection);
+            }
         }
+    }
+}
+
+fn return_auto_label(protocol: ProtocolType) -> String {
+    format!("Auto ({})", protocol_label(protocol))
+}
+
+pub fn protocol_label(protocol: ProtocolType) -> &'static str {
+    match protocol {
+        ProtocolType::Halfblocks => "Halfblocks",
+        ProtocolType::Sixel => "Sixel",
+        ProtocolType::Kitty => "Kitty",
+        ProtocolType::Iterm2 => "iTerm2",
     }
 }
 
@@ -759,6 +884,26 @@ mod tests {
     use super::*;
     use crossterm::event::{MouseButton, MouseEventKind};
     use ratatui::layout::Rect;
+    use ratatui_image::picker::Picker;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    fn make_app() -> App {
+        let state = AppState::default();
+        let picker = Picker::halfblocks();
+        let (tx_resize, rx_resize) = unbounded_channel::<ResizeRequest>();
+        let (tx_develop, rx_develop) = unbounded_channel::<DevelopMessage>();
+        let (tx_zoom, rx_zoom) = unbounded_channel::<ZoomProtocolCache>();
+        App::new(
+            state,
+            picker,
+            tx_resize,
+            rx_resize,
+            tx_develop,
+            rx_develop,
+            tx_zoom,
+            rx_zoom,
+        )
+    }
 
     #[test]
     fn app_state_default_values_are_initialized() {
@@ -775,7 +920,23 @@ mod tests {
         assert_eq!(app.ui_state.zoom, ZoomLevel::Fit);
         assert_eq!(app.ui_state.status_message, "Ready");
         assert!(!app.ui_state.show_preview_modal);
+        assert!(!app.ui_state.show_settings_modal);
         assert!(!app.opened_root.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn apply_image_protocol_updates_picker_and_status() {
+        let mut app = make_app();
+
+        app.handle_app_command(AppCommand::ApplyImageProtocol(ImageProtocolSetting::Kitty));
+
+        assert_eq!(app.state.image_protocol, ImageProtocolSetting::Kitty);
+        assert_eq!(app.picker.protocol_type(), ProtocolType::Kitty);
+        assert_eq!(
+            app.state.picker.as_ref().map(Picker::protocol_type),
+            Some(ProtocolType::Kitty)
+        );
+        assert_eq!(app.state.ui_state.status_message, "Protocol: Kitty");
     }
 
     #[test]

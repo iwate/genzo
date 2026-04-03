@@ -39,6 +39,7 @@ pub fn open_for_file(state: &mut AppState, format: ExportFormat) {
     state.ui_state.menu_state.open = false;
     state.ui_state.show_metadata_modal = false;
     state.ui_state.show_preview_modal = false;
+    state.ui_state.show_settings_modal = false;
 }
 
 pub fn render(frame: &mut Frame, state: &AppState, full_area: Rect) {

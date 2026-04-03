@@ -1,6 +1,6 @@
 use crate::app::{AppCommand, AppState, PaneFocus};
 use crate::develop::ExportFormat;
-use crate::ui::preview;
+use crate::ui::{preview, settings_modal};
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
@@ -27,7 +27,7 @@ impl Default for MenuState {
     }
 }
 
-const TOP_MENUS: [&str; 4] = ["File", "Edit", "View", "Export"];
+const TOP_MENUS: [&str; 5] = ["File", "Edit", "View", "Export", "Settings"];
 
 pub fn render(frame: &mut Frame, state: &AppState, area: Rect) {
     let mut spans: Vec<Span<'static>> = Vec::new();
@@ -261,6 +261,7 @@ enum MenuAction {
     Reset,
     ExportJpeg,
     ExportPng,
+    OpenSettings,
     ZoomIn,
     ZoomOut,
     ZoomFit,
@@ -291,6 +292,9 @@ fn current_menu_items(menu: usize) -> Option<Vec<MenuItemSpec>> {
         3 => Some(vec![
             MenuItemSpec { label: "Export as JPG", enabled: true, action: Some(MenuAction::ExportJpeg) },
             MenuItemSpec { label: "Export as PNG", enabled: true, action: Some(MenuAction::ExportPng) },
+        ]),
+        4 => Some(vec![
+            MenuItemSpec { label: "Image Protocol", enabled: true, action: Some(MenuAction::OpenSettings) },
         ]),
         _ => None,
     }
@@ -327,16 +331,23 @@ fn apply_selected_action(state: &mut AppState) {
         Some(MenuAction::Preview) => {
             state.ui_state.show_preview_modal = true;
             state.ui_state.show_metadata_modal = false;
+            state.ui_state.show_export_modal = false;
+            state.ui_state.show_settings_modal = false;
         }
         Some(MenuAction::Metadata) => {
             state.ui_state.show_metadata_modal = true;
             state.ui_state.show_preview_modal = false;
+            state.ui_state.show_export_modal = false;
+            state.ui_state.show_settings_modal = false;
         }
         Some(MenuAction::ExportJpeg) => {
             state.pending_command = Some(AppCommand::OpenExportModal(ExportFormat::Jpeg));
         }
         Some(MenuAction::ExportPng) => {
             state.pending_command = Some(AppCommand::OpenExportModal(ExportFormat::Png));
+        }
+        Some(MenuAction::OpenSettings) => {
+            settings_modal::open(state);
         }
         None => {}
     }
@@ -425,6 +436,25 @@ mod tests {
         assert!(handled);
         assert!(state.ui_state.show_preview_modal);
         assert!(!state.ui_state.show_metadata_modal);
+        assert!(!state.ui_state.menu_state.open);
+    }
+
+    #[test]
+    fn settings_menu_opens_settings_modal() {
+        let mut state = AppState::default();
+        state.ui_state.focus = PaneFocus::Menu;
+        state.ui_state.menu_state.open = true;
+        state.ui_state.menu_state.selected_menu = 4;
+        state.ui_state.menu_state.selected_item = 0;
+
+        handle_event(
+            &mut state,
+            &Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        );
+
+        assert!(state.ui_state.show_settings_modal);
+        assert!(!state.ui_state.show_metadata_modal);
+        assert!(!state.ui_state.show_preview_modal);
         assert!(!state.ui_state.menu_state.open);
     }
 }

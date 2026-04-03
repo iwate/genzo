@@ -19,6 +19,12 @@ fn main() {
     build.define("LIBRAW_NODLL", None);
     build.warnings(false);
 
+    // Enable OpenMP on all platforms except macOS (Apple Clang does not support -fopenmp).
+    if !target.contains("apple") {
+        build.flag("-fopenmp");
+        println!("cargo:rustc-link-lib=gomp");
+    }
+
     // When cross-compiling for Windows GNU, force MinGW toolchain binaries.
     if target.contains("windows-gnu") {
         build.compiler("x86_64-w64-mingw32-g++");

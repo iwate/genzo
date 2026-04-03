@@ -25,6 +25,7 @@ GPP="x86_64-w64-mingw32-g++"
 LIBSTDCPP_DLL="$($GPP -print-file-name=libstdc++-6.dll)"
 LIBGCC_DLL="$($GPP -print-file-name=libgcc_s_seh-1.dll)"
 WINPTHREAD_DLL="$($GPP -print-file-name=libwinpthread-1.dll)"
+LIBGOMP_DLL="$($GPP -print-file-name=libgomp-1.dll)"
 
 echo "[3/4] Copying executable and DLLs..."
 cp "$EXE_PATH" "$OUT_DIR/genzo.exe"
@@ -36,6 +37,9 @@ if [[ -f "$LIBGCC_DLL" ]]; then
 fi
 if [[ -f "$WINPTHREAD_DLL" ]]; then
   cp "$WINPTHREAD_DLL" "$OUT_DIR/"
+fi
+if [[ -f "$LIBGOMP_DLL" ]]; then
+  cp "$LIBGOMP_DLL" "$OUT_DIR/"
 fi
 
 echo "[4/4] Done. Bundle contents:"

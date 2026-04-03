@@ -2002,8 +2002,7 @@ dependencies = [
 [[package]]
 name = "ratatui-image"
 version = "10.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c57add959ab80c9a92be620fa6f8e4a64f7c014829250ba78862e8d81a903cb5"
+source = "git+https://github.com/iwate/ratatui-image?branch=copilot%2Fadd-option-to-clear-screen#8e07b62ed262963e00c76db3edcccadda6fb8cdf"
 dependencies = [
  "base64-simd",
  "icy_sixel",

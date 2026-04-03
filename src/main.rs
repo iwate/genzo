@@ -13,7 +13,8 @@ async fn main() -> Result<()> {
     let mut state = AppState::default();
     apply_cli_arg(&mut state, env::args().nth(1).map(PathBuf::from));
 
-    let picker = Picker::from_query_stdio()?;
+    let mut picker = Picker::from_query_stdio()?;
+    picker.set_sixel_clear(false);
     let (tx_resize, rx_resize) = unbounded_channel::<ResizeRequest>();
     let (tx_develop, rx_develop) = unbounded_channel::<DevelopMessage>();
     let (tx_zoom, rx_zoom) = unbounded_channel::<ZoomProtocolCache>();

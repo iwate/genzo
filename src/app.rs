@@ -2,7 +2,14 @@ use crate::develop::{DevelopParams, ExportFormat, decode, export, save};
 use crate::ui::{self, control_panel, export_modal, filer, menu, metadata_modal, preview};
 use crate::ui::{info_bar::ExifInfo, menu::MenuState};
 use color_eyre::eyre::Result;
-use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    Event,
+    EventStream,
+    KeyCode,
+    KeyEventKind,
+    KeyModifiers,
+    MouseEventKind,
+};
 use futures::{FutureExt, StreamExt};
 use image::DynamicImage;
 use ratatui::DefaultTerminal;
@@ -348,6 +355,8 @@ impl App {
             return;
         }
 
+        self.update_focus_from_mouse_event(&event);
+
         if menu::handle_event(&mut self.state, &event) {
             return;
         }
@@ -369,6 +378,20 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    fn update_focus_from_mouse_event(&mut self, event: &Event) {
+        let Event::Mouse(mouse) = event else {
+            return;
+        };
+
+        if !is_focus_switch_mouse_kind(mouse.kind) {
+            return;
+        }
+
+        if let Some(next_focus) = pane_focus_at_mouse(&self.state, mouse.column, mouse.row) {
+            self.state.ui_state.focus = next_focus;
         }
     }
 
@@ -684,9 +707,58 @@ fn prev_focus(current: PaneFocus) -> PaneFocus {
     }
 }
 
+fn is_focus_switch_mouse_kind(kind: MouseEventKind) -> bool {
+    matches!(
+        kind,
+        MouseEventKind::Down(crossterm::event::MouseButton::Left)
+            | MouseEventKind::ScrollUp
+            | MouseEventKind::ScrollDown
+    )
+}
+
+fn pane_focus_at_mouse(state: &AppState, column: u16, row: u16) -> Option<PaneFocus> {
+    if menu::is_point_in_menu_ui(state, column, row) {
+        return Some(PaneFocus::Menu);
+    }
+
+    if state
+        .ui_state
+        .control_panel_area
+        .is_some_and(|area| rect_contains(area, column, row))
+    {
+        return Some(PaneFocus::ControlPanel);
+    }
+
+    if state
+        .ui_state
+        .filer_area
+        .is_some_and(|area| rect_contains(area, column, row))
+    {
+        return Some(PaneFocus::Filer);
+    }
+
+    if state
+        .ui_state
+        .preview_content_area
+        .is_some_and(|area| rect_contains(area, column, row))
+    {
+        return Some(PaneFocus::Preview);
+    }
+
+    None
+}
+
+fn rect_contains(rect: Rect, column: u16, row: u16) -> bool {
+    let in_x = column >= rect.x && column < rect.x.saturating_add(rect.width);
+    let in_y = row >= rect.y && row < rect.y.saturating_add(rect.height);
+    in_x && in_y
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::event::{MouseButton, MouseEventKind};
+    use ratatui::layout::Rect;
 
     #[test]
     fn app_state_default_values_are_initialized() {
@@ -720,5 +792,28 @@ mod tests {
         assert_eq!(prev_focus(PaneFocus::ControlPanel), PaneFocus::Preview);
         assert_eq!(prev_focus(PaneFocus::Preview), PaneFocus::Filer);
         assert_eq!(prev_focus(PaneFocus::Filer), PaneFocus::Menu);
+    }
+
+    #[test]
+    fn focus_switch_mouse_kind_is_limited_to_click_and_scroll() {
+        assert!(is_focus_switch_mouse_kind(MouseEventKind::Down(MouseButton::Left)));
+        assert!(is_focus_switch_mouse_kind(MouseEventKind::ScrollUp));
+        assert!(is_focus_switch_mouse_kind(MouseEventKind::ScrollDown));
+        assert!(!is_focus_switch_mouse_kind(MouseEventKind::Moved));
+        assert!(!is_focus_switch_mouse_kind(MouseEventKind::Down(MouseButton::Right)));
+    }
+
+    #[test]
+    fn pane_focus_at_mouse_resolves_priority_order() {
+        let mut state = AppState::default();
+        state.ui_state.menu_area = Some(Rect::new(0, 0, 40, 1));
+        state.ui_state.control_panel_area = Some(Rect::new(20, 1, 20, 10));
+        state.ui_state.filer_area = Some(Rect::new(0, 1, 20, 10));
+        state.ui_state.preview_content_area = Some(Rect::new(40, 1, 20, 10));
+
+        assert_eq!(pane_focus_at_mouse(&state, 2, 0), Some(PaneFocus::Menu));
+        assert_eq!(pane_focus_at_mouse(&state, 22, 3), Some(PaneFocus::ControlPanel));
+        assert_eq!(pane_focus_at_mouse(&state, 3, 3), Some(PaneFocus::Filer));
+        assert_eq!(pane_focus_at_mouse(&state, 42, 4), Some(PaneFocus::Preview));
     }
 }

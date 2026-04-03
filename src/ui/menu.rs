@@ -150,6 +150,26 @@ pub fn handle_event(state: &mut AppState, event: &Event) -> bool {
     }
 }
 
+pub fn is_point_in_menu_ui(state: &AppState, column: u16, row: u16) -> bool {
+    if let Some(area) = state.ui_state.menu_area {
+        if menu_index_at(area, column, row).is_some() {
+            return true;
+        }
+    }
+
+    if state.ui_state.menu_state.open {
+        if let Some(popup) = dropdown_rect(state) {
+            let in_x = column >= popup.x && column < popup.x.saturating_add(popup.width);
+            let in_y = row >= popup.y && row < popup.y.saturating_add(popup.height);
+            if in_x && in_y {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
 fn handle_mouse_event(state: &mut AppState, mouse: &MouseEvent) -> bool {
     if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
         return false;

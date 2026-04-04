@@ -756,17 +756,17 @@ impl App {
                 export_modal::open_for_file(&mut self.state, format);
             }
             AppCommand::ConfirmExport => {
-                let Some(raw_image) = self.state.raw_image.clone() else {
+                let Some(raw_path) = self.state.selected_file.clone() else {
                     self.state.ui_state.status_message =
-                        "Error: no rendered image to export".to_string();
+                        "Error: no file selected".to_string();
                     return;
                 };
 
-                let mut params = self.state.export_modal_state.params.clone();
-                params.clamp_in_place();
-                self.state.export_modal_state.params = params.clone();
+                let mut export_params = self.state.export_modal_state.params.clone();
+                export_params.clamp_in_place();
+                self.state.export_modal_state.params = export_params.clone();
 
-                let output_path = match export::build_output_path(&params) {
+                let output_path = match export::build_output_path(&export_params) {
                     Ok(path) => path,
                     Err(err) => {
                         self.state.ui_state.status_message =
@@ -775,16 +775,26 @@ impl App {
                     }
                 };
 
-                if output_path.exists() && !params.overwrite_confirmed {
+                if output_path.exists() && !export_params.overwrite_confirmed {
                     self.state.ui_state.status_message =
                         "Error: output exists (enable overwrite)".to_string();
                     return;
                 }
 
+                let develop_params = self.state.params.clone();
                 let tx = self.tx_develop.clone();
                 self.state.ui_state.status_message = "Exporting...".to_string();
                 tokio::spawn(async move {
-                    match export::export_image_async(output_path.clone(), raw_image, params).await {
+                    // Re-decode at full resolution with AHD for export quality.
+                    let decoded = match decode::decode_for_export_async(raw_path, develop_params).await {
+                        Ok(result) => result,
+                        Err(err) => {
+                            let _ = tx.send(DevelopMessage::Error(format!("Export decode error: {}", err)));
+                            return;
+                        }
+                    };
+                    let image = std::sync::Arc::new(decoded.image);
+                    match export::export_image_async(output_path.clone(), image, export_params).await {
                         Ok(()) => {
                             let _ = tx.send(DevelopMessage::Exported(output_path));
                         }

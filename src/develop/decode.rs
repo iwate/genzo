@@ -205,6 +205,57 @@ pub async fn decode_with_params_async(path: PathBuf, params: DevelopParams) -> R
     tokio::task::spawn_blocking(move || decode_with_params(&path, &params)).await?
 }
 
+/// Full-quality decode for export: AHD demosaic, full resolution, with all DevelopParams applied.
+pub fn decode_for_export(path: &Path, params: &DevelopParams) -> Result<DecodeResult> {
+    let mut params = params.clone();
+    params.clamp_in_place();
+
+    let path_str = path
+        .to_str()
+        .ok_or_else(|| eyre!("path is not valid UTF-8"))?;
+    let c_path = CString::new(path_str)?;
+
+    let handle = LibRawHandle::new()?;
+
+    check_libraw_error(unsafe { ffi::libraw_open_file(handle.as_ptr(), c_path.as_ptr()) })?;
+    check_libraw_error(unsafe { ffi::libraw_unpack(handle.as_ptr()) })?;
+    apply_develop_params(handle.as_ptr(), &params);
+    // Override preview speed settings: full resolution + AHD for export quality.
+    {
+        let data = unsafe { &mut *handle.as_ptr() };
+        data.params.half_size = 0;
+        data.params.user_qual = 3; // 3 = AHD
+    }
+    check_libraw_error(unsafe { ffi::libraw_dcraw_process(handle.as_ptr()) })?;
+
+    let mut errc = 0;
+    let processed = unsafe { ffi::libraw_dcraw_make_mem_image(handle.as_ptr(), &mut errc) };
+    check_libraw_error(errc)?;
+    if processed.is_null() {
+        return Err(eyre!("libraw_dcraw_make_mem_image returned null"));
+    }
+
+    let image = to_dynamic_image(processed)?;
+    unsafe { ffi::libraw_dcraw_clear_mem(processed) };
+
+    let exif = extract_exif(handle.as_ptr());
+    let metadata = extract_metadata(path).unwrap_or_default();
+
+    Ok(DecodeResult {
+        image,
+        exif,
+        metadata,
+        exposure: params.exposure,
+        highlight_recovery: params.highlight_recovery,
+        white_balance: params.white_balance,
+        noise_reduction: params.noise_reduction,
+    })
+}
+
+pub async fn decode_for_export_async(path: PathBuf, params: DevelopParams) -> Result<DecodeResult> {
+    tokio::task::spawn_blocking(move || decode_for_export(&path, &params)).await?
+}
+
 fn extract_auto_adjust(ptr: *mut ffi::libraw_data_t) -> (f64, i32, WhiteBalance, u32) {
     let data = unsafe { &*ptr };
     let params = &data.params;
@@ -240,6 +291,9 @@ fn configure_postprocess_params(ptr: *mut ffi::libraw_data_t) {
     data.params.no_auto_bright = 1;
     // Neutral bright multiplier to avoid additional brightness scaling in LibRaw.
     data.params.bright = 1.0;
+    // Preview: half-size (50% resolution) + bilinear demosaic for speed.
+    data.params.half_size = 1;
+    data.params.user_qual = 1; // 1 = bilinear
 }
 
 /// Apply DevelopParams to LibRaw output params before dcraw_process.
@@ -273,6 +327,9 @@ fn apply_develop_params(ptr: *mut ffi::libraw_data_t, params: &DevelopParams) {
 
     // Noise reduction.
     p.threshold = params.noise_reduction as f32;
+    // Preview: half-size (50% resolution) + bilinear demosaic for speed.
+    p.half_size = 1;
+    p.user_qual = 1; // 1 = bilinear
 }
 
 fn extract_metadata(path: &Path) -> Result<Vec<MetadataEntry>> {

@@ -21,6 +21,11 @@ tokio-util = "0.7.18"
 
 [dev-dependencies]
 tempfile = "3"
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[[bench]]
+name = "decode_bench"
+harness = false
 
 [build-dependencies]
 cc = "1.2.57"

@@ -21,9 +21,7 @@ use ratatui_image::{
     protocol::Protocol,
     thread::{ResizeRequest, ThreadProtocol},
 };
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     select,
     sync::mpsc::{UnboundedReceiver, UnboundedSender},
@@ -190,6 +188,7 @@ pub struct AppState {
     pub image_protocol: ImageProtocolSetting,
     pub font_size: Option<(u16, u16)>,
     pub raw_image: Option<Arc<DynamicImage>>,
+    pub raw_file_bytes: Option<Arc<Vec<u8>>>,
     pub image_revision: u64,
     pub zoom_protocol_cache: Option<ZoomProtocolCache>,
     pub preview_protocol: Option<ThreadProtocol>,
@@ -219,6 +218,7 @@ impl Default for AppState {
             image_protocol: ImageProtocolSetting::Auto,
             font_size: None,
             raw_image: None,
+            raw_file_bytes: None,
             image_revision: 0,
             zoom_protocol_cache: None,
             preview_protocol: None,
@@ -492,10 +492,14 @@ impl App {
                         control_panel::ControlPanelState::new(&self.state.params);
                 }
                 let image = Arc::new(decoded.image);
-                self.state.exif = Some(decoded.exif);
-                self.state.metadata = Some(metadata_modal::Metadata {
-                    entries: decoded.metadata,
-                });
+                // Only update exif/metadata on initial file load; ParamChange
+                // returns empty values to avoid the expensive re-read.
+                if source == DevelopSource::FileSelect {
+                    self.state.exif = Some(decoded.exif);
+                    self.state.metadata = Some(metadata_modal::Metadata {
+                        entries: decoded.metadata,
+                    });
+                }
                 preview::set_preview_image(
                     &mut self.state,
                     image,
@@ -616,6 +620,7 @@ impl App {
             filer::FileAction::SelectFile(path) => {
                 self.state.selected_file = Some(path.clone());
                 self.state.ui_state.status_message = "Processing...".to_string();
+                self.state.raw_file_bytes = std::fs::read(&path).ok().map(Arc::new);
                 // Cancel any pending debounce — new file takes priority.
                 if let Some(handle) = self.debounce_abort.take() {
                     handle.abort();
@@ -671,10 +676,16 @@ impl App {
         let Some(path) = self.state.selected_file.clone() else {
             return;
         };
+        let raw_bytes = self.state.raw_file_bytes.clone();
         self.state.developing = true;
         let tx = self.tx_develop.clone();
         tokio::spawn(async move {
-            match decode::decode_with_params_async(path, params).await {
+            let result = if let Some(raw_bytes) = raw_bytes {
+                decode::decode_with_params_from_bytes_async(raw_bytes, params).await
+            } else {
+                decode::decode_with_params_async(path, params).await
+            };
+            match result {
                 Ok(result) => {
                     let _ = tx.send(DevelopMessage::Success {
                         result,

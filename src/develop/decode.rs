@@ -7,14 +7,15 @@ use color_eyre::eyre::{Result, eyre};
 use image::{DynamicImage, ImageBuffer, Rgb};
 use std::{
     ffi::{CStr, CString},
-    os::raw::{c_char, c_float, c_int, c_uint},
+    os::raw::{c_char, c_float, c_int, c_uint, c_void},
     path::{Path, PathBuf},
     slice,
+    sync::Arc,
 };
 use time::OffsetDateTime;
 
 mod ffi {
-    use super::{c_char, c_float, c_int, c_uint};
+    use super::{c_char, c_float, c_int, c_uint, c_void};
 
     #[allow(non_camel_case_types)]
     pub type libraw_data_t = crate::develop::bindings::libraw_data_t;
@@ -64,6 +65,11 @@ mod ffi {
     unsafe extern "C" {
         pub fn libraw_init(flags: c_uint) -> *mut libraw_data_t;
         pub fn libraw_open_file(ptr: *mut libraw_data_t, path: *const c_char) -> c_int;
+        pub fn libraw_open_buffer(
+            ptr: *mut libraw_data_t,
+            buffer: *const c_void,
+            size: usize,
+        ) -> c_int;
         pub fn libraw_unpack(ptr: *mut libraw_data_t) -> c_int;
         pub fn libraw_dcraw_process(ptr: *mut libraw_data_t) -> c_int;
         pub fn libraw_dcraw_make_mem_image(
@@ -187,13 +193,12 @@ pub fn decode_with_params(path: &Path, params: &DevelopParams) -> Result<DecodeR
     let image = to_dynamic_image(processed)?;
     unsafe { ffi::libraw_dcraw_clear_mem(processed) };
 
-    let exif = extract_exif(handle.as_ptr());
-    let metadata = extract_metadata(path).unwrap_or_default();
-
+    // exif and metadata are already populated from the initial file-select decode;
+    // skip the expensive re-read on every parameter change.
     Ok(DecodeResult {
         image,
-        exif,
-        metadata,
+        exif: Default::default(),
+        metadata: Vec::new(),
         exposure: params.exposure,
         highlight_recovery: params.highlight_recovery,
         white_balance: params.white_balance,
@@ -203,6 +208,55 @@ pub fn decode_with_params(path: &Path, params: &DevelopParams) -> Result<DecodeR
 
 pub async fn decode_with_params_async(path: PathBuf, params: DevelopParams) -> Result<DecodeResult> {
     tokio::task::spawn_blocking(move || decode_with_params(&path, &params)).await?
+}
+
+/// Decode with params using in-memory RAW bytes to avoid repeated file I/O.
+pub fn decode_with_params_from_bytes(raw_bytes: &[u8], params: &DevelopParams) -> Result<DecodeResult> {
+    if raw_bytes.is_empty() {
+        return Err(eyre!("raw byte buffer is empty"));
+    }
+
+    let mut params = params.clone();
+    params.clamp_in_place();
+
+    let handle = LibRawHandle::new()?;
+
+    check_libraw_error(unsafe {
+        ffi::libraw_open_buffer(handle.as_ptr(), raw_bytes.as_ptr().cast::<c_void>(), raw_bytes.len())
+    })?;
+    check_libraw_error(unsafe { ffi::libraw_unpack(handle.as_ptr()) })?;
+    apply_develop_params(handle.as_ptr(), &params);
+    check_libraw_error(unsafe { ffi::libraw_dcraw_process(handle.as_ptr()) })?;
+
+    let mut errc = 0;
+    let processed = unsafe { ffi::libraw_dcraw_make_mem_image(handle.as_ptr(), &mut errc) };
+    check_libraw_error(errc)?;
+    if processed.is_null() {
+        return Err(eyre!("libraw_dcraw_make_mem_image returned null"));
+    }
+
+    let image = to_dynamic_image(processed)?;
+    unsafe { ffi::libraw_dcraw_clear_mem(processed) };
+
+    Ok(DecodeResult {
+        image,
+        exif: Default::default(),
+        metadata: Vec::new(),
+        exposure: params.exposure,
+        highlight_recovery: params.highlight_recovery,
+        white_balance: params.white_balance,
+        noise_reduction: params.noise_reduction,
+    })
+}
+
+pub async fn decode_with_params_from_bytes_async(
+    raw_bytes: Arc<Vec<u8>>,
+    params: DevelopParams,
+) -> Result<DecodeResult> {
+    tokio::task::spawn_blocking(move || {
+        decode_with_params_from_bytes(raw_bytes.as_slice(), &params)
+    })
+    .await?
 }
 
 /// Full-quality decode for export: AHD demosaic, full resolution, with all DevelopParams applied.
@@ -534,7 +588,9 @@ mod tests {
         }
         let params = DevelopParams::default();
         let result = decode_with_params(path, &params).expect("decode_with_params should succeed");
-        assert!(result.exif.width > 0);
+        // exif/metadata are intentionally empty in decode_with_params (ParamChange path);
+        // only the image dimensions and applied params are asserted here.
+        assert!(result.image.width() > 0 && result.image.height() > 0);
         assert_eq!(result.exposure, params.exposure);
         assert_eq!(result.highlight_recovery, params.highlight_recovery);
         assert_eq!(result.noise_reduction, params.noise_reduction);

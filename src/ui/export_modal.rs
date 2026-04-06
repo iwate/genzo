@@ -1,6 +1,6 @@
 use crate::app::{AppCommand, AppState};
 use crate::develop::{ExportFormat, ExportParams};
-use crossterm::event::{Event, KeyCode, KeyEventKind};
+use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -91,20 +91,21 @@ pub fn render(frame: &mut Frame, state: &AppState, full_area: Rect) {
 
     let hint = Rect::new(inner.x, inner.y + inner.height.saturating_sub(1), inner.width, 1);
     frame.render_widget(
-        Paragraph::new("Tab/jk: move  hl/LeftRight: adjust  Enter: export  Esc: close"),
+        Paragraph::new("Tab/jk: move  hl/LeftRight: adjust  Enter: export  Esc: close  Click: select/activate"),
         hint,
     );
 }
 
 pub fn handle_event(state: &mut AppState, event: &Event) {
-    let Event::Key(key) = event else {
-        return;
-    };
-    if key.kind != KeyEventKind::Press {
-        return;
+    match event {
+        Event::Key(key) if key.kind == KeyEventKind::Press => handle_key_event(state, key.code),
+        Event::Mouse(mouse) => handle_mouse_event(state, mouse),
+        _ => {}
     }
+}
 
-    match key.code {
+fn handle_key_event(state: &mut AppState, code: KeyCode) {
+    match code {
         KeyCode::Esc => {
             state.ui_state.show_export_modal = false;
         }
@@ -172,6 +173,65 @@ fn adjust_selected(state: &mut AppState, increase: bool) {
         5 => params.overwrite_confirmed = !params.overwrite_confirmed,
         _ => {}
     }
+}
+
+fn handle_mouse_event(state: &mut AppState, mouse: &MouseEvent) {
+    let Some(full_area) = state.ui_state.frame_area else {
+        return;
+    };
+
+    let area = centered_modal_rect(full_area);
+
+    match mouse.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            if !rect_contains(area, mouse.column, mouse.row) {
+                state.ui_state.show_export_modal = false;
+                return;
+            }
+
+            let inner_y = area.y.saturating_add(1);
+            let row_index = mouse.row.saturating_sub(inner_y) as usize;
+
+            if row_index < FIELD_COUNT {
+                state.export_modal_state.selected_field = row_index;
+                match row_index {
+                    5 => adjust_selected(state, true),
+                    6 => {
+                        state.pending_command = Some(AppCommand::ConfirmExport);
+                    }
+                    7 => {
+                        state.ui_state.show_export_modal = false;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        MouseEventKind::ScrollDown => {
+            let field = state.export_modal_state.selected_field;
+            if matches!(field, 2 | 3 | 4) {
+                adjust_selected(state, true);
+            } else {
+                state.export_modal_state.selected_field =
+                    (state.export_modal_state.selected_field + 1) % FIELD_COUNT;
+            }
+        }
+        MouseEventKind::ScrollUp => {
+            let field = state.export_modal_state.selected_field;
+            if matches!(field, 2 | 3 | 4) {
+                adjust_selected(state, false);
+            } else {
+                state.export_modal_state.selected_field =
+                    (state.export_modal_state.selected_field + FIELD_COUNT - 1) % FIELD_COUNT;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rect_contains(rect: Rect, column: u16, row: u16) -> bool {
+    let in_x = column >= rect.x && column < rect.x.saturating_add(rect.width);
+    let in_y = row >= rect.y && row < rect.y.saturating_add(rect.height);
+    in_x && in_y
 }
 
 fn format_line(index: usize, state: &AppState, label: &str, value: String) -> Line<'static> {

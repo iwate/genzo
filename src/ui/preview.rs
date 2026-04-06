@@ -45,33 +45,41 @@ pub fn render(frame: &mut Frame, state: &mut AppState, area: Option<Rect>) {
 	state.ui_state.preview_content_area = Some(content_area);
 	frame.render_widget(block, area);
 
+	if let (Some(image), Some((font_w, font_h))) = (&state.raw_image, state.font_size) {
+		let container_px_w = (content_area.width as u32).saturating_mul(font_w as u32);
+		let container_px_h = (content_area.height as u32).saturating_mul(font_h as u32);
+		let img_w = image.width().max(1);
+		let img_h = image.height().max(1);
+		let width_ratio = (container_px_w.saturating_mul(100)) / img_w;
+		let height_ratio = (container_px_h.saturating_mul(100)) / img_h;
+		let actual_ratio = width_ratio.min(height_ratio).max(MIN_ZOOM_PERCENT as u32) as u16;
+		state.ui_state.fit_zoom_ratio = Some(actual_ratio);
+	}
+
+	let fit_ratio = state.ui_state.fit_zoom_ratio.unwrap_or(100);
+	let zoom = zoom_percent(&state.ui_state.zoom, state.ui_state.fit_zoom_ratio);
+	if zoom > fit_ratio {
+		if let Some(cache) = &state.zoom_protocol_cache {
+			// Zoom mode keeps stale cache visible while the new zoom protocol computes.
+			frame.render_widget(Image::new(&cache.protocol), content_area);
+			return;
+		}
+	}
+
+	if state.fit_transitioning && zoom <= fit_ratio {
+		if let Some(cache) = &state.zoom_protocol_cache {
+			// Fit mode transition: keep last cache visible to avoid one-frame blanking.
+			frame.render_widget(Image::new(&cache.protocol), content_area);
+			return;
+		}
+		// No cache yet (e.g. very first frame): preserve previous frame content.
+		return;
+	}
+
 	if let Some(protocol) = state.preview_protocol.as_mut() {
-		if let (Some(image), Some((font_w, font_h))) = (&state.raw_image, state.font_size) {
-			let container_px_w = (content_area.width as u32).saturating_mul(font_w as u32);
-			let container_px_h = (content_area.height as u32).saturating_mul(font_h as u32);
-			let img_w = image.width().max(1);
-			let img_h = image.height().max(1);
-			let width_ratio = (container_px_w.saturating_mul(100)) / img_w;
-			let height_ratio = (container_px_h.saturating_mul(100)) / img_h;
-			let actual_ratio = width_ratio.min(height_ratio).max(MIN_ZOOM_PERCENT as u32) as u16;
-			state.ui_state.fit_zoom_ratio = Some(actual_ratio);
-		}
-
-		let fit_ratio = state.ui_state.fit_zoom_ratio.unwrap_or(100);
-		let zoom = zoom_percent(&state.ui_state.zoom, state.ui_state.fit_zoom_ratio);
-		if zoom > fit_ratio {
-			if let Some(cache) = &state.zoom_protocol_cache {
-				// Use the cache even if stale (old image/params) so we don't flash back to
-				// fit view while the new zoom protocol is computing in the background.
-				// The cache is replaced atomically once the new one arrives.
-				frame.render_widget(Image::new(&cache.protocol), content_area);
-				return;
-			}
-			// No cache yet (first zoom): fall through to fit view while compute is in flight.
-		}
-
 		let resize = resize_mode(state.ui_state.zoom, fit_ratio);
 		let render_area = zoomed_render_area(protocol, resize.clone(), content_area, zoom, fit_ratio);
+
 		frame.render_stateful_widget(StatefulImage::new().resize(resize), render_area, protocol);
 	} else {
 		let text = Line::from("No image loaded\nOpen a file to preview");
@@ -412,6 +420,10 @@ pub fn set_preview_image(
 ) {
 	state.image_revision = state.image_revision.saturating_add(1);
 	let protocol = picker.new_resize_protocol((*image).clone());
+	// Mark that we're transitioning to a new image. While fit_transitioning is true and
+	// no cache is available, render() will skip to preserve the previous frame instead
+	// of showing the blank inner=None state of the new ThreadProtocol during resize.
+	state.fit_transitioning = true;
 	state.preview_protocol = Some(ThreadProtocol::new(tx, Some(protocol)));
 	state.raw_image = Some(image);
 }

@@ -192,6 +192,10 @@ pub struct AppState {
     pub image_revision: u64,
     pub zoom_protocol_cache: Option<ZoomProtocolCache>,
     pub preview_protocol: Option<ThreadProtocol>,
+    /// True from the moment a new `preview_protocol` is installed until its first
+    /// background resize finishes.  Used by `preview::render` to avoid rendering a blank
+    /// frame while the ThreadProtocol's inner is `None` (mid-resize).
+    pub fit_transitioning: bool,
     pub exif: Option<ExifInfo>,
     pub metadata: Option<metadata_modal::Metadata>,
     pub params: DevelopParams,
@@ -222,6 +226,7 @@ impl Default for AppState {
             image_revision: 0,
             zoom_protocol_cache: None,
             preview_protocol: None,
+            fit_transitioning: false,
             exif: None,
             metadata: None,
             params: DevelopParams::default(),
@@ -309,7 +314,13 @@ impl App {
                     self.handle_develop_result(result)
                 }
                 Some(cache) = self.rx_zoom.recv() => {
-                    if cache.image_revision == self.state.image_revision {
+                    // For Fit mode, accept stale cache (old image_revision) until a newer
+                    // one arrives. This allows displaying the previous image while a new
+                    // ThreadProtocol is resizing, preventing the dark flash. Zoom mode uses
+                    // its own cache validation, but Fit relies on this grace period.
+                    let in_fit_mode = matches!(self.state.ui_state.zoom, ZoomLevel::Fit);
+                    let acceptable = cache.image_revision == self.state.image_revision || in_fit_mode;
+                    if acceptable {
                         self.state.zoom_protocol_cache = Some(cache);
                     }
                 }
@@ -471,7 +482,11 @@ impl App {
 
     fn handle_resize_request(&mut self, request: ResizeRequest) -> Result<()> {
         if let Some(protocol) = self.state.preview_protocol.as_mut() {
-            protocol.update_resized_protocol(request.resize_encode()?);
+            if protocol.update_resized_protocol(request.resize_encode()?) {
+                // The new protocol's first resize completed. Mark transition complete so
+                // render will stop skipping frames and can display the new protocol.
+                self.state.fit_transitioning = false;
+            }
         }
         Ok(())
     }
@@ -535,12 +550,18 @@ impl App {
     }
 
     fn maybe_trigger_zoom_compute(&mut self) {
+        let fit_ratio = self.state.ui_state.fit_zoom_ratio.unwrap_or(100);
         let zoom = match self.state.ui_state.zoom {
-            ZoomLevel::Fit => return,
+            // Keep a fit-sized cache warm so Fit-mode transitions can render the previous
+            // image while the new ThreadProtocol is resizing (no background flash).
+            ZoomLevel::Fit => fit_ratio,
             ZoomLevel::Percent(p) => p,
         };
-        let fit_ratio = self.state.ui_state.fit_zoom_ratio.unwrap_or(100);
-        if zoom <= fit_ratio {
+        let should_compute = match self.state.ui_state.zoom {
+            ZoomLevel::Fit => true,
+            ZoomLevel::Percent(_) => zoom > fit_ratio,
+        };
+        if !should_compute {
             return;
         }
         let content_area = match self.state.ui_state.preview_content_area {

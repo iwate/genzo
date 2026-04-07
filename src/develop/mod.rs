@@ -2,6 +2,7 @@ pub mod params;
 pub mod decode;
 pub mod export;
 pub mod save;
+pub mod xmp;
 
 pub mod bindings {
 	#![allow(dead_code)]

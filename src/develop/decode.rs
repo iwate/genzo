@@ -1,4 +1,5 @@
 use crate::develop::params::{DevelopParams, WhiteBalance, EXPOSURE_RANGE, NOISE_REDUCTION_RANGE};
+use crate::develop::save;
 use crate::ui::{
     info_bar::ExifInfo,
     metadata_modal::{MetadataEntry, extract_all_metadata},
@@ -134,10 +135,15 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
     let c_path = CString::new(path_str)?;
 
     let handle = LibRawHandle::new()?;
+    let saved_params = save::load_params_from_dng(path).ok().flatten();
 
     check_libraw_error(unsafe { ffi::libraw_open_file(handle.as_ptr(), c_path.as_ptr()) })?;
     check_libraw_error(unsafe { ffi::libraw_unpack(handle.as_ptr()) })?;
-    configure_postprocess_params(handle.as_ptr());
+    if let Some(saved) = &saved_params {
+        apply_develop_params(handle.as_ptr(), saved);
+    } else {
+        configure_postprocess_params(handle.as_ptr());
+    }
     check_libraw_error(unsafe { ffi::libraw_dcraw_process(handle.as_ptr()) })?;
 
     let mut errc = 0;
@@ -153,6 +159,17 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
     let exif = extract_exif(handle.as_ptr());
     let (exposure, highlight_recovery, white_balance, noise_reduction) =
         extract_auto_adjust(handle.as_ptr());
+    let (exposure, highlight_recovery, white_balance, noise_reduction) =
+        if let Some(saved) = saved_params {
+            (
+                saved.exposure,
+                saved.highlight_recovery,
+                saved.white_balance,
+                saved.noise_reduction,
+            )
+        } else {
+            (exposure, highlight_recovery, white_balance, noise_reduction)
+        };
     let metadata = extract_metadata(path).unwrap_or_default();
 
     Ok(DecodeResult {
@@ -614,5 +631,38 @@ mod tests {
         assert!((result.exposure - 1.0).abs() < 1e-9);
         assert_eq!(result.highlight_recovery, 3);
         assert_eq!(result.noise_reduction, 100);
+    }
+
+    #[test]
+    fn decode_uses_embedded_xmp_params_on_initial_load() {
+        let src = Path::new("tests/assets/img.dng");
+        if !src.exists() {
+            return;
+        }
+
+        let original = std::fs::read(src).expect("read source dng");
+        let mut tmp = tempfile::Builder::new()
+            .suffix(".dng")
+            .tempfile()
+            .expect("tempfile");
+        use std::io::Write;
+        tmp.write_all(&original).expect("write temp dng");
+
+        use crate::develop::params::WhiteBalance;
+        let params = DevelopParams {
+            exposure: 0.9,
+            highlight_recovery: 4,
+            white_balance: WhiteBalance { r: 2.2, g1: 1.0, b: 1.6, g2: 1.0 },
+            noise_reduction: 120,
+        };
+
+        crate::develop::save::save_params_to_dng(tmp.path(), &params)
+            .expect("save embedded xmp");
+
+        let result = decode(tmp.path()).expect("decode should succeed");
+        assert!((result.exposure - params.exposure).abs() < 1e-9);
+        assert_eq!(result.highlight_recovery, params.highlight_recovery);
+        assert_eq!(result.noise_reduction, params.noise_reduction);
+        assert_eq!(result.white_balance, params.white_balance);
     }
 }

@@ -530,7 +530,7 @@ impl App {
                 }
             }
             DevelopMessage::Saved => {
-                self.state.ui_state.status_message = "Saved".to_string();
+                self.state.ui_state.status_message = "Saved embedded XMP".to_string();
             }
             DevelopMessage::Exported(path) => {
                 self.state.ui_state.show_export_modal = false;
@@ -775,7 +775,7 @@ impl App {
                         }
                     }
                 });
-                self.state.ui_state.status_message = "Saving...".to_string();
+                self.state.ui_state.status_message = "Saving embedded XMP...".to_string();
             }
             AppCommand::ResetParams => {
                 let reset = DevelopParams::default();

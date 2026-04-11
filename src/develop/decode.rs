@@ -99,6 +99,7 @@ pub struct DecodeResult {
     pub highlight_recovery: i32,
     pub white_balance: WhiteBalance,
     pub noise_reduction: u32,
+    pub tone_curve: ToneCurve,
 }
 
 struct LibRawHandle {
@@ -163,16 +164,17 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
     let exif = extract_exif(handle.as_ptr());
     let (exposure, highlight_recovery, white_balance, noise_reduction) =
         extract_auto_adjust(handle.as_ptr());
-    let (exposure, highlight_recovery, white_balance, noise_reduction) =
+    let (exposure, highlight_recovery, white_balance, noise_reduction, tone_curve) =
         if let Some(saved) = saved_params {
             (
                 saved.exposure,
                 saved.highlight_recovery,
                 saved.white_balance,
                 saved.noise_reduction,
+                saved.tone_curve,
             )
         } else {
-            (exposure, highlight_recovery, white_balance, noise_reduction)
+            (exposure, highlight_recovery, white_balance, noise_reduction, ToneCurve::default())
         };
     let metadata = extract_metadata(path).unwrap_or_default();
 
@@ -184,6 +186,7 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
         highlight_recovery,
         white_balance,
         noise_reduction,
+        tone_curve,
     })
 }
 
@@ -224,8 +227,9 @@ pub fn decode_with_params(path: &Path, params: &DevelopParams) -> Result<DecodeR
         metadata: Vec::new(),
         exposure: params.exposure,
         highlight_recovery: params.highlight_recovery,
-        white_balance: params.white_balance,
+        white_balance: params.white_balance.clone(),
         noise_reduction: params.noise_reduction,
+        tone_curve: params.tone_curve.clone(),
     })
 }
 
@@ -269,8 +273,9 @@ pub fn decode_with_params_from_bytes(raw_bytes: &[u8], params: &DevelopParams) -
         metadata: Vec::new(),
         exposure: params.exposure,
         highlight_recovery: params.highlight_recovery,
-        white_balance: params.white_balance,
+        white_balance: params.white_balance.clone(),
         noise_reduction: params.noise_reduction,
+        tone_curve: params.tone_curve.clone(),
     })
 }
 
@@ -328,8 +333,9 @@ pub fn decode_for_export(path: &Path, params: &DevelopParams) -> Result<DecodeRe
         metadata,
         exposure: params.exposure,
         highlight_recovery: params.highlight_recovery,
-        white_balance: params.white_balance,
+        white_balance: params.white_balance.clone(),
         noise_reduction: params.noise_reduction,
+        tone_curve: params.tone_curve.clone(),
     })
 }
 

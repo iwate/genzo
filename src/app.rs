@@ -503,6 +503,7 @@ impl App {
                     self.state.params.highlight_recovery = decoded.highlight_recovery;
                     self.state.params.white_balance = decoded.white_balance.clone();
                     self.state.params.noise_reduction = decoded.noise_reduction;
+                    self.state.params.tone_curve = decoded.tone_curve.clone();
                     self.state.control_panel_state =
                         control_panel::ControlPanelState::new(&self.state.params);
                 }

@@ -4,6 +4,7 @@ use color_eyre::eyre::{Result, eyre};
 pub const GENZO_XMP_NS: &str = "https://genzo.app/ns/1.0/";
 
 pub fn build_xmp_packet(params: &DevelopParams) -> String {
+    let tc = &params.tone_curve;
     format!(
         concat!(
             "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n",
@@ -14,7 +15,11 @@ pub fn build_xmp_packet(params: &DevelopParams) -> String {
             "genzo:HighlightRecovery=\"{highlight}\" ",
             "genzo:WhiteBalanceR=\"{wb_r:.6}\" genzo:WhiteBalanceG1=\"{wb_g1:.6}\" ",
             "genzo:WhiteBalanceB=\"{wb_b:.6}\" genzo:WhiteBalanceG2=\"{wb_g2:.6}\" ",
-            "genzo:NoiseReduction=\"{noise}\" />\n",
+            "genzo:NoiseReduction=\"{noise}\" ",
+            "genzo:ToneCurveEnabled=\"{tc_enabled}\" ",
+            "genzo:ToneCurveP0=\"{tc_p0:.6}\" genzo:ToneCurveP1=\"{tc_p1:.6}\" ",
+            "genzo:ToneCurveP2=\"{tc_p2:.6}\" genzo:ToneCurveP3=\"{tc_p3:.6}\" ",
+            "genzo:ToneCurveP4=\"{tc_p4:.6}\" />\n",
             "  </rdf:RDF>\n",
             "</x:xmpmeta>\n",
             "<?xpacket end=\"w\"?>"
@@ -27,6 +32,12 @@ pub fn build_xmp_packet(params: &DevelopParams) -> String {
         wb_b = params.white_balance.b,
         wb_g2 = params.white_balance.g2,
         noise = params.noise_reduction,
+        tc_enabled = tc.enabled,
+        tc_p0 = tc.points[0],
+        tc_p1 = tc.points[1],
+        tc_p2 = tc.points[2],
+        tc_p3 = tc.points[3],
+        tc_p4 = tc.points[4],
     )
 }
 
@@ -67,6 +78,24 @@ pub fn parse_xmp_packet(xml: &str) -> Result<Option<DevelopParams>> {
         }
         if let Some(value) = node.attribute((GENZO_XMP_NS, "NoiseReduction")) {
             params.noise_reduction = parse_attr(value, "NoiseReduction")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "ToneCurveEnabled")) {
+            params.tone_curve.enabled = parse_attr(value, "ToneCurveEnabled")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "ToneCurveP0")) {
+            params.tone_curve.points[0] = parse_attr(value, "ToneCurveP0")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "ToneCurveP1")) {
+            params.tone_curve.points[1] = parse_attr(value, "ToneCurveP1")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "ToneCurveP2")) {
+            params.tone_curve.points[2] = parse_attr(value, "ToneCurveP2")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "ToneCurveP3")) {
+            params.tone_curve.points[3] = parse_attr(value, "ToneCurveP3")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "ToneCurveP4")) {
+            params.tone_curve.points[4] = parse_attr(value, "ToneCurveP4")?;
         }
         params.clamp_in_place();
         return Ok(Some(params));
@@ -111,6 +140,30 @@ mod tests {
             .expect("packet should contain genzo params");
 
         assert_eq!(decoded, params);
+    }
+
+    #[test]
+    fn tone_curve_round_trip() {
+        use crate::develop::params::ToneCurve;
+        let params = DevelopParams {
+            tone_curve: ToneCurve {
+                points: [0.0, 0.18, 0.52, 0.85, 1.0],
+                enabled: true,
+            },
+            ..DevelopParams::default()
+        };
+
+        let packet = build_xmp_packet(&params);
+        let decoded = parse_xmp_packet(&packet)
+            .expect("parse should succeed")
+            .expect("packet should contain genzo params");
+
+        assert_eq!(decoded.tone_curve.enabled, true);
+        assert!((decoded.tone_curve.points[0] - 0.0).abs() < 1e-5);
+        assert!((decoded.tone_curve.points[1] - 0.18).abs() < 1e-5);
+        assert!((decoded.tone_curve.points[2] - 0.52).abs() < 1e-5);
+        assert!((decoded.tone_curve.points[3] - 0.85).abs() < 1e-5);
+        assert!((decoded.tone_curve.points[4] - 1.0).abs() < 1e-5);
     }
 
     #[test]

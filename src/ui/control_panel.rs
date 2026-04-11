@@ -1,7 +1,7 @@
 use crate::app::{AppState, ControlTab, PaneFocus};
 use crate::develop::params::{
     DevelopParams, EXPOSURE_RANGE, HIGHLIGHT_RECOVERY_RANGE, NOISE_REDUCTION_RANGE,
-    WHITE_BALANCE_RANGE,
+    WHITE_BALANCE_RANGE, TONE_CURVE_RANGE, ToneCurve,
 };
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::{
@@ -15,11 +15,19 @@ use ratatui::{
 
 // ─── State ──────────────────────────────────────────────────────────────────
 
-/// Param items addressable by `selected_param_index` (0-6).
-const PARAM_COUNT: usize = 7;
+/// Param items addressable by `selected_param_index` (0-7).
+const PARAM_COUNT: usize = 8;
+
+const TONE_CURVE_PARAM_INDEX: usize = 7;
+const TONE_CURVE_POINT_COUNT: usize = 5;
+
+fn tone_curve_block_height() -> u16 {
+    // label row + slider row per point, plus top/bottom border
+    (TONE_CURVE_POINT_COUNT as u16 * 2) + 2
+}
 
 pub struct ControlPanelState {
-    /// Index of the currently edited param (0=Exposure … 6=Noise Reduction).
+    /// Index of the currently edited param (0=Exposure … 7=Tone Curve).
     pub selected_param_index: usize,
     /// YAML editor text, stored as lines.
     pub yaml_lines: Vec<String>,
@@ -28,6 +36,8 @@ pub struct ControlPanelState {
     /// True when the YAML buffer has unsaved edits not seen by Params tab.
     pub yaml_dirty: bool,
     pub last_yaml_error: Option<String>,
+    /// Selected tone curve point index (0..4).
+    pub selected_tone_curve_point_index: usize,
 }
 
 impl ControlPanelState {
@@ -40,6 +50,7 @@ impl ControlPanelState {
             yaml_cursor_col: 0,
             yaml_dirty: false,
             last_yaml_error: None,
+            selected_tone_curve_point_index: 2,
         }
     }
 
@@ -247,6 +258,20 @@ fn render_params_tab(frame: &mut Frame, state: &AppState, area: Rect) {
         let title = format!("Noise Reduction  {}", p.noise_reduction);
         let ratio = (p.noise_reduction as f64 / NOISE_REDUCTION_RANGE.max as f64).clamp(0.0, 1.0);
         render_param_block(frame, Rect::new(x, y, w, 3), &title, ratio, sel);
+        y += 3;
+    }
+
+    // ── Tone Curve (index 7) ───────────────────────────────────────────────
+    let tone_h = tone_curve_block_height();
+    if remaining!() >= tone_h {
+        let selected = focused && cp.selected_param_index == TONE_CURVE_PARAM_INDEX;
+        render_tone_curve_block(
+            frame,
+            Rect::new(x, y, w, tone_h),
+            &p.tone_curve,
+            cp.selected_tone_curve_point_index,
+            selected,
+        );
     }
 }
 
@@ -281,6 +306,115 @@ fn render_param_block(frame: &mut Frame, area: Rect, title: &str, ratio: f64, se
         },
     ));
     frame.render_widget(Paragraph::new(slider_line), inner);
+}
+
+fn render_tone_curve_block(
+    frame: &mut Frame,
+    area: Rect,
+    curve: &ToneCurve,
+    selected_point: usize,
+    selected: bool,
+) {
+    let border_style = if selected {
+        Style::default().fg(Color::Cyan)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
+    let title_style = if selected {
+        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::White)
+    };
+    let state_label = if curve.enabled { "ON" } else { "OFF" };
+    let block = Block::default()
+        .title(Span::styled(format!(" Tone Curve [{}] ", state_label), title_style))
+        .borders(Borders::ALL)
+        .border_style(border_style);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.height < 2 || inner.width < 5 {
+        return;
+    }
+
+    let mut wy = inner.y;
+    for idx in 0..TONE_CURVE_POINT_COUNT {
+        if wy + 2 > inner.y + inner.height {
+            break;
+        }
+        let x_label = ToneCurve::FIXED_X[idx];
+        let y_val = curve.points[idx].clamp(0.0, 1.0);
+        let sel = idx == selected_point;
+
+        let label_line = Line::from(vec![
+            Span::styled(
+                format!(" P{} x={:.2} y={:.2} ", idx + 1, x_label, y_val),
+                if sel {
+                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::White)
+                },
+            ),
+            Span::styled(
+                if idx == 0 { "  (↑↓:point ←→:value)" } else { "" },
+                Style::default().fg(Color::DarkGray),
+            ),
+        ]);
+        frame.render_widget(
+            Paragraph::new(label_line),
+            Rect::new(inner.x, wy, inner.width, 1),
+        );
+        wy += 1;
+
+        let slider_str = build_slider(y_val as f64, inner.width.saturating_sub(2) as usize);
+        let slider_line = Line::from(Span::styled(
+            format!(" {} ", slider_str),
+            if sel {
+                Style::default().fg(Color::Yellow)
+            } else if selected {
+                Style::default().fg(Color::White)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            },
+        ));
+        frame.render_widget(
+            Paragraph::new(slider_line),
+            Rect::new(inner.x, wy, inner.width, 1),
+        );
+        wy += 1;
+    }
+}
+
+fn tone_curve_block_area_from_content(content: Rect) -> Option<Rect> {
+    let mut y = content.y;
+
+    if content.height < 3 {
+        return None;
+    }
+    y += 3;
+
+    if content.height < y.saturating_sub(content.y) + 3 {
+        return None;
+    }
+    y += 3;
+
+    let wb_height = (4_u16 * 2) + 2;
+    if content.height < y.saturating_sub(content.y) + wb_height {
+        return None;
+    }
+    y += wb_height;
+
+    if content.height < y.saturating_sub(content.y) + 3 {
+        return None;
+    }
+    y += 3;
+
+    let tone_h = tone_curve_block_height();
+    if content.height < y.saturating_sub(content.y) + tone_h {
+        return None;
+    }
+
+    Some(Rect::new(content.x, y, content.width, tone_h))
 }
 
 /// Build a fixed-width slider string like `████░░░░` based on 0.0-1.0 ratio.
@@ -382,12 +516,26 @@ fn handle_params_event(
             match key.code {
                 // Navigate items
                 KeyCode::Up | KeyCode::Char('k') => {
+                    if state.control_panel_state.selected_param_index == TONE_CURVE_PARAM_INDEX {
+                        let cp = &mut state.control_panel_state;
+                        if cp.selected_tone_curve_point_index > 0 {
+                            cp.selected_tone_curve_point_index -= 1;
+                        }
+                        return None;
+                    }
                     if state.control_panel_state.selected_param_index > 0 {
                         state.control_panel_state.selected_param_index -= 1;
                     }
                     None
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
+                    if state.control_panel_state.selected_param_index == TONE_CURVE_PARAM_INDEX {
+                        let cp = &mut state.control_panel_state;
+                        if cp.selected_tone_curve_point_index + 1 < TONE_CURVE_POINT_COUNT {
+                            cp.selected_tone_curve_point_index += 1;
+                        }
+                        return None;
+                    }
                     if state.control_panel_state.selected_param_index < PARAM_COUNT - 1 {
                         state.control_panel_state.selected_param_index += 1;
                     }
@@ -396,7 +544,13 @@ fn handle_params_event(
 
                 // Adjust value
                 KeyCode::Right | KeyCode::Char('l') => {
-                    let changed = adjust_param(&mut state.params, state.control_panel_state.selected_param_index, if shift { StepSize::Large } else { StepSize::Small }, Direction::Up);
+                    let changed = adjust_param(
+                        &mut state.params,
+                        state.control_panel_state.selected_param_index,
+                        state.control_panel_state.selected_tone_curve_point_index,
+                        if shift { StepSize::Large } else { StepSize::Small },
+                        Direction::Up,
+                    );
                     if changed {
                         state.control_panel_state.sync_yaml_from_params(&state.params);
                         Some(ControlPanelAction::RequestDevelop(state.params.clone()))
@@ -405,7 +559,13 @@ fn handle_params_event(
                     }
                 }
                 KeyCode::Left | KeyCode::Char('h') => {
-                    let changed = adjust_param(&mut state.params, state.control_panel_state.selected_param_index, if shift { StepSize::Large } else { StepSize::Small }, Direction::Down);
+                    let changed = adjust_param(
+                        &mut state.params,
+                        state.control_panel_state.selected_param_index,
+                        state.control_panel_state.selected_tone_curve_point_index,
+                        if shift { StepSize::Large } else { StepSize::Small },
+                        Direction::Down,
+                    );
                     if changed {
                         state.control_panel_state.sync_yaml_from_params(&state.params);
                         Some(ControlPanelAction::RequestDevelop(state.params.clone()))
@@ -416,7 +576,11 @@ fn handle_params_event(
 
                 // Reset to default
                 KeyCode::Char('0') => {
-                    reset_param(&mut state.params, state.control_panel_state.selected_param_index);
+                    reset_param(
+                        &mut state.params,
+                        state.control_panel_state.selected_param_index,
+                        state.control_panel_state.selected_tone_curve_point_index,
+                    );
                     state.control_panel_state.sync_yaml_from_params(&state.params);
                     Some(ControlPanelAction::RequestDevelop(state.params.clone()))
                 }
@@ -425,9 +589,25 @@ fn handle_params_event(
             }
         }
         Event::Mouse(mouse) => {
-            if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
+            if !matches!(
+                mouse.kind,
+                MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left)
+            ) {
                 return None;
             }
+
+            if let Some((point_idx, ratio)) = tone_curve_hit_test(state, mouse.column, mouse.row) {
+                state.control_panel_state.selected_param_index = TONE_CURVE_PARAM_INDEX;
+                state.control_panel_state.selected_tone_curve_point_index = point_idx;
+                let changed = set_tone_curve_point_from_ratio(&mut state.params, point_idx, ratio);
+                if changed {
+                    state.params.tone_curve.enabled = true;
+                    state.control_panel_state.sync_yaml_from_params(&state.params);
+                    return Some(ControlPanelAction::RequestDevelop(state.params.clone()));
+                }
+                return None;
+            }
+
             let Some((idx, ratio)) = slider_hit_test(state, mouse.column, mouse.row) else {
                 return None;
             };
@@ -524,6 +704,56 @@ fn slider_hit_test(state: &AppState, column: u16, row: u16) -> Option<(usize, f6
     None
 }
 
+fn tone_curve_hit_test(state: &AppState, column: u16, row: u16) -> Option<(usize, f64)> {
+    let area = state.ui_state.control_panel_area?;
+    if area.width < 3 || area.height < 3 {
+        return None;
+    }
+
+    let outer_inner = Rect::new(
+        area.x + 1,
+        area.y + 1,
+        area.width.saturating_sub(2),
+        area.height.saturating_sub(2),
+    );
+    if outer_inner.height < 2 {
+        return None;
+    }
+
+    let content = Rect::new(
+        outer_inner.x,
+        outer_inner.y + 1,
+        outer_inner.width,
+        outer_inner.height.saturating_sub(1),
+    );
+    if content.width < 8 || content.height == 0 {
+        return None;
+    }
+
+    let tone_area = tone_curve_block_area_from_content(content)?;
+    if row < tone_area.y || row >= tone_area.y + tone_area.height || column < tone_area.x || column >= tone_area.x + tone_area.width {
+        return None;
+    }
+
+    // Tone-curve sliders are rendered within block inner area.
+    let inner_x = tone_area.x + 1;
+    let inner_w = tone_area.width.saturating_sub(2);
+    if inner_w < 10 {
+        return None;
+    }
+
+    let inner_y = tone_area.y + 1;
+    for idx in 0..TONE_CURVE_POINT_COUNT {
+        let slider_row = inner_y + (idx as u16) * 2 + 1;
+        if row == slider_row {
+            let ratio = ratio_from_column(column, inner_x, inner_w);
+            return Some((idx, ratio));
+        }
+    }
+
+    None
+}
+
 fn ratio_from_column(column: u16, track_x: u16, track_width: u16) -> f64 {
     if track_width <= 1 {
         return 0.0;
@@ -579,6 +809,17 @@ fn set_param_from_ratio(params: &mut DevelopParams, idx: usize, ratio: f64) -> b
         }
         _ => false,
     }
+}
+
+fn set_tone_curve_point_from_ratio(params: &mut DevelopParams, point_idx: usize, ratio: f64) -> bool {
+    if point_idx >= TONE_CURVE_POINT_COUNT {
+        return false;
+    }
+    let old = params.tone_curve.points[point_idx];
+    let r = ratio.clamp(TONE_CURVE_RANGE.min as f64, TONE_CURVE_RANGE.max as f64) as f32;
+    let quantized = (r / TONE_CURVE_RANGE.step).round() * TONE_CURVE_RANGE.step;
+    params.tone_curve.points[point_idx] = quantized.clamp(TONE_CURVE_RANGE.min, TONE_CURVE_RANGE.max);
+    (params.tone_curve.points[point_idx] - old).abs() > f32::EPSILON
 }
 
 fn handle_yaml_event(
@@ -736,7 +977,13 @@ enum StepSize { Small, Large }
 #[derive(Clone, Copy)]
 enum Direction { Up, Down }
 
-fn adjust_param(params: &mut DevelopParams, idx: usize, step: StepSize, dir: Direction) -> bool {
+fn adjust_param(
+    params: &mut DevelopParams,
+    idx: usize,
+    tone_curve_point_idx: usize,
+    step: StepSize,
+    dir: Direction,
+) -> bool {
     let sign: f64 = match dir { Direction::Up => 1.0, Direction::Down => -1.0 };
 
     match idx {
@@ -764,11 +1011,23 @@ fn adjust_param(params: &mut DevelopParams, idx: usize, step: StepSize, dir: Dir
             params.noise_reduction = new_val.round() as u32;
             true
         }
+        TONE_CURVE_PARAM_INDEX => {
+            let point_idx = tone_curve_point_idx.min(TONE_CURVE_POINT_COUNT - 1);
+            let delta = match step {
+                StepSize::Small => TONE_CURVE_RANGE.step as f64,
+                StepSize::Large => TONE_CURVE_RANGE.large_step as f64,
+            };
+            let old = params.tone_curve.points[point_idx];
+            let v = (old as f64 + sign * delta).clamp(TONE_CURVE_RANGE.min as f64, TONE_CURVE_RANGE.max as f64) as f32;
+            params.tone_curve.points[point_idx] = v;
+            params.tone_curve.enabled = true;
+            (params.tone_curve.points[point_idx] - old).abs() > f32::EPSILON
+        }
         _ => false,
     }
 }
 
-fn reset_param(params: &mut DevelopParams, idx: usize) {
+fn reset_param(params: &mut DevelopParams, idx: usize, _tone_curve_point_idx: usize) {
     match idx {
         0 => params.exposure = EXPOSURE_RANGE.default,
         1 => params.highlight_recovery = HIGHLIGHT_RECOVERY_RANGE.default,
@@ -776,6 +1035,7 @@ fn reset_param(params: &mut DevelopParams, idx: usize) {
             *wb_channel_mut(params, idx) = WHITE_BALANCE_RANGE.default;
         }
         6 => params.noise_reduction = NOISE_REDUCTION_RANGE.default,
+        TONE_CURVE_PARAM_INDEX => params.tone_curve = ToneCurve::linear(),
         _ => {}
     }
 }
@@ -844,14 +1104,14 @@ mod tests {
         assert_eq!(state.control_panel_state.selected_param_index, 0);
 
         // Down to last item
-        for _ in 0..6 {
+        for _ in 0..7 {
             handle_event(&mut state, &key_event(KeyCode::Down));
         }
-        assert_eq!(state.control_panel_state.selected_param_index, 6);
+        assert_eq!(state.control_panel_state.selected_param_index, 7);
 
         // Down at last stays at last
         handle_event(&mut state, &key_event(KeyCode::Down));
-        assert_eq!(state.control_panel_state.selected_param_index, 6);
+        assert_eq!(state.control_panel_state.selected_param_index, 7);
     }
 
     #[test]
@@ -944,5 +1204,49 @@ mod tests {
         assert!(matches!(action, Some(ControlPanelAction::RequestDevelop(_))));
         assert_eq!(state.control_panel_state.selected_param_index, 0);
         assert!(state.params.exposure > EXPOSURE_RANGE.min);
+    }
+
+    #[test]
+    fn tone_curve_right_adjusts_selected_point() {
+        let mut state = make_state();
+        state.ui_state.focus = PaneFocus::ControlPanel;
+        state.ui_state.control_tab = ControlTab::Params;
+        state.control_panel_state.selected_param_index = TONE_CURVE_PARAM_INDEX;
+        state.control_panel_state.selected_tone_curve_point_index = 2;
+        state.params.tone_curve.enabled = true;
+
+        let before = state.params.tone_curve.points[2];
+        let action = handle_event(&mut state, &key_event(KeyCode::Right));
+        assert!(matches!(action, Some(ControlPanelAction::RequestDevelop(_))));
+        assert!(state.params.tone_curve.points[2] > before);
+    }
+
+    #[test]
+    fn tone_curve_up_changes_selected_point_index() {
+        let mut state = make_state();
+        state.ui_state.focus = PaneFocus::ControlPanel;
+        state.ui_state.control_tab = ControlTab::Params;
+        state.control_panel_state.selected_param_index = TONE_CURVE_PARAM_INDEX;
+        state.control_panel_state.selected_tone_curve_point_index = 2;
+
+        handle_event(&mut state, &key_event(KeyCode::Up));
+        assert_eq!(state.control_panel_state.selected_tone_curve_point_index, 1);
+    }
+
+    #[test]
+    fn mouse_click_on_tone_curve_updates_point_and_selects_control() {
+        let mut state = make_state();
+        state.ui_state.focus = PaneFocus::ControlPanel;
+        state.ui_state.control_tab = ControlTab::Params;
+        state.ui_state.control_panel_area = Some(Rect::new(10, 2, 30, 40));
+
+        // Click in tone-curve P1 slider row and mid x.
+        let tone_row = 2 + 1 + 1 + 3 + 3 + 10 + 3 + 2;
+        let tone_col = 10 + 1 + 14;
+        let action = handle_event(&mut state, &mouse_left_down(tone_col, tone_row));
+
+        assert!(matches!(action, Some(ControlPanelAction::RequestDevelop(_))));
+        assert_eq!(state.control_panel_state.selected_param_index, TONE_CURVE_PARAM_INDEX);
+        assert!(state.params.tone_curve.enabled);
     }
 }

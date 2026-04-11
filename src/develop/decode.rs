@@ -1,4 +1,4 @@
-use crate::develop::params::{DevelopParams, WhiteBalance, EXPOSURE_RANGE, NOISE_REDUCTION_RANGE};
+use crate::develop::params::{DevelopParams, ToneCurve, WhiteBalance, EXPOSURE_RANGE, NOISE_REDUCTION_RANGE};
 use crate::develop::save;
 use crate::ui::{
     info_bar::ExifInfo,
@@ -153,8 +153,12 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
         return Err(eyre!("libraw_dcraw_make_mem_image returned null"));
     }
 
-    let image = to_dynamic_image(processed)?;
+    let mut image = to_dynamic_image(processed)?;
     unsafe { ffi::libraw_dcraw_clear_mem(processed) };
+
+    if let Some(saved) = &saved_params {
+        apply_tone_curve_postprocess(&mut image, &saved.tone_curve);
+    }
 
     let exif = extract_exif(handle.as_ptr());
     let (exposure, highlight_recovery, white_balance, noise_reduction) =
@@ -207,8 +211,10 @@ pub fn decode_with_params(path: &Path, params: &DevelopParams) -> Result<DecodeR
         return Err(eyre!("libraw_dcraw_make_mem_image returned null"));
     }
 
-    let image = to_dynamic_image(processed)?;
+    let mut image = to_dynamic_image(processed)?;
     unsafe { ffi::libraw_dcraw_clear_mem(processed) };
+
+    apply_tone_curve_postprocess(&mut image, &params.tone_curve);
 
     // exif and metadata are already populated from the initial file-select decode;
     // skip the expensive re-read on every parameter change.
@@ -252,8 +258,10 @@ pub fn decode_with_params_from_bytes(raw_bytes: &[u8], params: &DevelopParams) -
         return Err(eyre!("libraw_dcraw_make_mem_image returned null"));
     }
 
-    let image = to_dynamic_image(processed)?;
+    let mut image = to_dynamic_image(processed)?;
     unsafe { ffi::libraw_dcraw_clear_mem(processed) };
+
+    apply_tone_curve_postprocess(&mut image, &params.tone_curve);
 
     Ok(DecodeResult {
         image,
@@ -306,8 +314,10 @@ pub fn decode_for_export(path: &Path, params: &DevelopParams) -> Result<DecodeRe
         return Err(eyre!("libraw_dcraw_make_mem_image returned null"));
     }
 
-    let image = to_dynamic_image(processed)?;
+    let mut image = to_dynamic_image(processed)?;
     unsafe { ffi::libraw_dcraw_clear_mem(processed) };
+
+    apply_tone_curve_postprocess(&mut image, &params.tone_curve);
 
     let exif = extract_exif(handle.as_ptr());
     let metadata = extract_metadata(path).unwrap_or_default();
@@ -446,6 +456,75 @@ fn to_dynamic_image(processed: *mut ffi::libraw_processed_image_t) -> Result<Dyn
     }
 }
 
+fn apply_tone_curve_postprocess(image: &mut DynamicImage, curve: &ToneCurve) {
+    if !curve.enabled {
+        return;
+    }
+
+    match image {
+        DynamicImage::ImageRgb8(img) => {
+            let lut = build_tone_curve_lut_u8(curve);
+            for px in img.pixels_mut() {
+                px.0[0] = lut[px.0[0] as usize];
+                px.0[1] = lut[px.0[1] as usize];
+                px.0[2] = lut[px.0[2] as usize];
+            }
+        }
+        DynamicImage::ImageRgb16(img) => {
+            let lut = build_tone_curve_lut_u16(curve);
+            for px in img.pixels_mut() {
+                px.0[0] = lut[px.0[0] as usize];
+                px.0[1] = lut[px.0[1] as usize];
+                px.0[2] = lut[px.0[2] as usize];
+            }
+        }
+        _ => {}
+    }
+}
+
+fn build_tone_curve_lut_u8(curve: &ToneCurve) -> [u8; 256] {
+    let mut lut = [0_u8; 256];
+    for (i, out) in lut.iter_mut().enumerate() {
+        let x = i as f32 / 255.0;
+        let y = interpolate_curve_y(curve, x);
+        *out = (y * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+    lut
+}
+
+fn build_tone_curve_lut_u16(curve: &ToneCurve) -> Vec<u16> {
+    let mut lut = vec![0_u16; 65_536];
+    for (i, out) in lut.iter_mut().enumerate() {
+        let x = i as f32 / 65_535.0;
+        let y = interpolate_curve_y(curve, x);
+        *out = (y * 65_535.0).round().clamp(0.0, 65_535.0) as u16;
+    }
+    lut
+}
+
+fn interpolate_curve_y(curve: &ToneCurve, x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    let xs = ToneCurve::FIXED_X;
+    let ys = curve.points;
+
+    for seg in 0..(xs.len() - 1) {
+        let x0 = xs[seg];
+        let x1 = xs[seg + 1];
+        if x >= x0 && x <= x1 {
+            let y0 = ys[seg].clamp(0.0, 1.0);
+            let y1 = ys[seg + 1].clamp(0.0, 1.0);
+            let t = if (x1 - x0).abs() < f32::EPSILON {
+                0.0
+            } else {
+                (x - x0) / (x1 - x0)
+            };
+            return (y0 + (y1 - y0) * t).clamp(0.0, 1.0);
+        }
+    }
+
+    ys[ys.len() - 1].clamp(0.0, 1.0)
+}
+
 fn extract_exif(ptr: *mut ffi::libraw_data_t) -> ExifInfo {
     let width = unsafe { ffi::libraw_get_iwidth(ptr) }.max(0) as u32;
     let height = unsafe { ffi::libraw_get_iheight(ptr) }.max(0) as u32;
@@ -557,6 +636,8 @@ fn format_timestamp(unix_seconds: i64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::develop::params::ToneCurve;
+    use image::{DynamicImage, ImageBuffer, Rgb};
 
     #[test]
     fn shutter_is_formatted_for_fraction_and_seconds() {
@@ -625,6 +706,7 @@ mod tests {
             highlight_recovery: 3,
             white_balance: WhiteBalance { r: 2.0, g1: 1.0, b: 1.5, g2: 1.0 },
             noise_reduction: 100,
+            tone_curve: Default::default(),
         };
         let result = decode_with_params(path, &params).expect("decode");
         // Result should reflect the applied params.
@@ -654,6 +736,7 @@ mod tests {
             highlight_recovery: 4,
             white_balance: WhiteBalance { r: 2.2, g1: 1.0, b: 1.6, g2: 1.0 },
             noise_reduction: 120,
+            tone_curve: Default::default(),
         };
 
         crate::develop::save::save_params_to_dng(tmp.path(), &params)
@@ -664,5 +747,38 @@ mod tests {
         assert_eq!(result.highlight_recovery, params.highlight_recovery);
         assert_eq!(result.noise_reduction, params.noise_reduction);
         assert_eq!(result.white_balance, params.white_balance);
+    }
+
+    #[test]
+    fn tone_curve_postprocess_is_noop_when_disabled() {
+        let mut img = DynamicImage::ImageRgb8(
+            ImageBuffer::from_pixel(1, 1, Rgb([64_u8, 128_u8, 255_u8]))
+        );
+        let curve = ToneCurve {
+            points: [0.0, 0.1, 0.4, 0.8, 1.0],
+            enabled: false,
+        };
+
+        apply_tone_curve_postprocess(&mut img, &curve);
+        let px = img.to_rgb8().get_pixel(0, 0).0;
+        assert_eq!(px, [64_u8, 128_u8, 255_u8]);
+    }
+
+    #[test]
+    fn tone_curve_postprocess_applies_enabled_curve() {
+        let mut img = DynamicImage::ImageRgb8(
+            ImageBuffer::from_pixel(1, 1, Rgb([64_u8, 128_u8, 192_u8]))
+        );
+        let curve = ToneCurve {
+            // Mild S-curve like response
+            points: [0.0, 0.18, 0.5, 0.86, 1.0],
+            enabled: true,
+        };
+
+        let before = img.to_rgb8().get_pixel(0, 0).0;
+        apply_tone_curve_postprocess(&mut img, &curve);
+        let after = img.to_rgb8().get_pixel(0, 0).0;
+
+        assert_ne!(before, after);
     }
 }

@@ -339,6 +339,7 @@ mod tests {
                 g2: 1.0,
             },
             noise_reduction: 50,
+            tone_curve: Default::default(),
         };
 
         save_params_to_dng(raw.path(), &params).expect("save");
@@ -414,6 +415,7 @@ mod tests {
                 g2: 1.0,
             },
             noise_reduction: 80,
+            tone_curve: Default::default(),
         };
 
         save_params_to_dng(tmp.path(), &first).expect("first save");

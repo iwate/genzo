@@ -44,6 +44,14 @@ pub const NOISE_REDUCTION_RANGE: ParamRange<u32> = ParamRange {
     large_step: 100,
 };
 
+pub const TONE_CURVE_RANGE: ParamRange<f32> = ParamRange {
+    min: 0.0,
+    max: 1.0,
+    default: 0.5,
+    step: 0.01,
+    large_step: 0.10,
+};
+
 pub const JPEG_QUALITY_RANGE: ParamRange<u8> = ParamRange {
     min: 1,
     max: 100,
@@ -148,6 +156,39 @@ impl ExportParams {
     }
 }
 
+/// Tone curve with 5 fixed x-coordinates: [0.0, 0.25, 0.5, 0.75, 1.0].
+/// Only y-values (range [0,1]) are editable.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ToneCurve {
+    /// Y-values for the 5 fixed control points. x-values are always [0, 0.25, 0.5, 0.75, 1.0].
+    pub points: [f32; 5],
+    /// Whether tone curve is enabled.
+    pub enabled: bool,
+}
+
+impl Default for ToneCurve {
+    fn default() -> Self {
+        Self {
+            // Linear curve by default: y = x for all points.
+            points: [0.0, 0.25, 0.5, 0.75, 1.0],
+            enabled: false,
+        }
+    }
+}
+
+impl ToneCurve {
+    /// Fixed x-coordinates for the 5 control points.
+    pub const FIXED_X: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+
+    /// Linear curve: y = x for all points.
+    pub fn linear() -> Self {
+        Self {
+            points: [0.0, 0.25, 0.5, 0.75, 1.0],
+            enabled: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WhiteBalance {
     pub r: f32,
@@ -177,6 +218,8 @@ pub struct DevelopParams {
     pub white_balance: WhiteBalance,
     #[serde(default = "default_noise_reduction")]
     pub noise_reduction: u32,
+    #[serde(default)]
+    pub tone_curve: ToneCurve,
 }
 
 fn default_exposure() -> f64 {
@@ -198,6 +241,7 @@ impl Default for DevelopParams {
             highlight_recovery: default_highlight_recovery(),
             white_balance: WhiteBalance::default(),
             noise_reduction: default_noise_reduction(),
+            tone_curve: ToneCurve::default(),
         }
     }
 }
@@ -237,6 +281,15 @@ impl DevelopParams {
         self.noise_reduction = self
             .noise_reduction
             .clamp(NOISE_REDUCTION_RANGE.min, NOISE_REDUCTION_RANGE.max);
+
+        // Clamp tone curve y-values to [0, 1]
+        for y in &mut self.tone_curve.points {
+            if y.is_nan() || y.is_infinite() {
+                *y = 0.5;
+            } else {
+                *y = y.clamp(0.0, 1.0);
+            }
+        }
     }
 }
 
@@ -251,6 +304,9 @@ mod tests {
         assert_eq!(params.highlight_recovery, 0);
         assert_eq!(params.white_balance, WhiteBalance { r: 1.0, g1: 1.0, b: 1.0, g2: 1.0 });
         assert_eq!(params.noise_reduction, 0);
+        assert_eq!(params.tone_curve, ToneCurve::default());
+        assert_eq!(params.tone_curve.points, [0.0, 0.25, 0.5, 0.75, 1.0]);
+        assert!(!params.tone_curve.enabled);
     }
 
     #[test]
@@ -260,6 +316,10 @@ mod tests {
             highlight_recovery: 2,
             white_balance: WhiteBalance { r: 2.46, g1: 1.0, b: 1.74, g2: 1.0 },
             noise_reduction: 0,
+            tone_curve: ToneCurve {
+                points: [0.0, 0.2, 0.6, 0.8, 1.0],
+                enabled: true,
+            },
         };
         let yaml = original.to_yaml().expect("serialize should work");
         let decoded = DevelopParams::from_yaml(&yaml).expect("deserialize should work");
@@ -273,6 +333,7 @@ mod tests {
         assert_eq!(decoded.exposure, 1.0);
         assert_eq!(decoded.white_balance, WhiteBalance::default());
         assert_eq!(decoded.noise_reduction, 0);
+        assert_eq!(decoded.tone_curve, ToneCurve::default());
     }
 
     #[test]
@@ -289,6 +350,10 @@ mod tests {
             highlight_recovery: -5,
             white_balance: WhiteBalance { r: 0.0, g1: 100.0, b: 1.0, g2: 1.0 },
             noise_reduction: 9999,
+            tone_curve: ToneCurve {
+                points: [-0.5, 0.2, 0.5, 1.5, 2.0],
+                enabled: true,
+            },
         };
         params.clamp_in_place();
         assert_eq!(params.exposure, EXPOSURE_RANGE.max);
@@ -296,6 +361,12 @@ mod tests {
         assert!((params.white_balance.r - WHITE_BALANCE_RANGE.min).abs() < 1e-5);
         assert!((params.white_balance.g1 - WHITE_BALANCE_RANGE.max).abs() < 1e-3);
         assert_eq!(params.noise_reduction, NOISE_REDUCTION_RANGE.max);
+        // Tone curve points should be clamped to [0, 1]
+        assert_eq!(params.tone_curve.points[0], 0.0);
+        assert_eq!(params.tone_curve.points[1], 0.2);
+        assert_eq!(params.tone_curve.points[2], 0.5);
+        assert_eq!(params.tone_curve.points[3], 1.0);
+        assert_eq!(params.tone_curve.points[4], 1.0);
     }
 
     #[test]
@@ -305,10 +376,20 @@ mod tests {
             highlight_recovery: 0,
             white_balance: WhiteBalance { r: f32::INFINITY, g1: 1.0, b: 1.0, g2: 1.0 },
             noise_reduction: 0,
+            tone_curve: ToneCurve {
+                points: [f32::NAN, f32::INFINITY, 0.5, f32::NEG_INFINITY, 0.75],
+                enabled: true,
+            },
         };
         params.clamp_in_place();
         assert_eq!(params.exposure, EXPOSURE_RANGE.default);
         assert_eq!(params.white_balance.r, WHITE_BALANCE_RANGE.default);
+        // NaN and Inf should become 0.5 (default for curve point)
+        assert_eq!(params.tone_curve.points[0], 0.5);
+        assert_eq!(params.tone_curve.points[1], 0.5);
+        assert_eq!(params.tone_curve.points[2], 0.5);
+        assert_eq!(params.tone_curve.points[3], 0.5);
+        assert_eq!(params.tone_curve.points[4], 0.75);
     }
 
     #[test]

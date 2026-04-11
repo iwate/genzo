@@ -1,7 +1,7 @@
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use genzo::develop::{
     decode::{decode_for_export, decode_with_params, decode_with_params_from_bytes},
-    params::{DevelopParams, WhiteBalance},
+    params::{DevelopParams, ToneCurve, WhiteBalance},
 };
 use genzo::ui::metadata_modal::extract_all_metadata;
 use std::path::Path;
@@ -36,6 +36,20 @@ fn bench_preview(c: &mut Criterion) {
                     g2: 1.0,
                 },
                 noise_reduction: 50,
+                tone_curve: ToneCurve::default(),
+            },
+        ),
+        (
+            "tone_curve_enabled",
+            DevelopParams {
+                exposure: 0.0,
+                highlight_recovery: 0,
+                white_balance: WhiteBalance::default(),
+                noise_reduction: 0,
+                tone_curve: ToneCurve {
+                    points: [0.0, 0.18, 0.52, 0.85, 1.0],
+                    enabled: true,
+                },
             },
         ),
     ];

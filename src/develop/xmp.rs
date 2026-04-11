@@ -102,6 +102,7 @@ mod tests {
                 g2: 1.0,
             },
             noise_reduction: 50,
+            tone_curve: Default::default(),
         };
 
         let packet = build_xmp_packet(&params);

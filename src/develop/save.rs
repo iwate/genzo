@@ -312,7 +312,7 @@ fn align_vec(output: &mut Vec<u8>, alignment: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::develop::params::WhiteBalance;
+    use crate::develop::params::{SaturationCurve, WhiteBalance};
     use std::{fs, io::Write};
     use tempfile::NamedTempFile;
 
@@ -340,6 +340,10 @@ mod tests {
             },
             noise_reduction: 50,
             tone_curve: Default::default(),
+            saturation_curve: SaturationCurve {
+                points: [0.8, 0.9, 1.1, 1.3, 1.5],
+                enabled: true,
+            },
         };
 
         save_params_to_dng(raw.path(), &params).expect("save");
@@ -416,6 +420,7 @@ mod tests {
             },
             noise_reduction: 80,
             tone_curve: Default::default(),
+            saturation_curve: Default::default(),
         };
 
         save_params_to_dng(tmp.path(), &first).expect("first save");
@@ -425,5 +430,39 @@ mod tests {
             .expect("embedded XMP should exist");
 
         assert_eq!(loaded, second);
+    }
+
+    #[test]
+    fn missing_saturation_curve_xmp_fields_fall_back_to_neutral_defaults() {
+        let raw = make_temp_dng();
+        let legacy_packet = concat!(
+            "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n",
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n",
+            "  <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n",
+            "    <rdf:Description rdf:about=\"\" xmlns:genzo=\"https://genzo.app/ns/1.0/\" ",
+            "genzo:Version=\"1\" genzo:Exposure=\"0.100000\" ",
+            "genzo:HighlightRecovery=\"1\" ",
+            "genzo:WhiteBalanceR=\"1.000000\" genzo:WhiteBalanceG1=\"1.000000\" ",
+            "genzo:WhiteBalanceB=\"1.000000\" genzo:WhiteBalanceG2=\"1.000000\" ",
+            "genzo:NoiseReduction=\"0\" ",
+            "genzo:ToneCurveEnabled=\"false\" ",
+            "genzo:ToneCurveP0=\"0.000000\" genzo:ToneCurveP1=\"0.250000\" ",
+            "genzo:ToneCurveP2=\"0.500000\" genzo:ToneCurveP3=\"0.750000\" ",
+            "genzo:ToneCurveP4=\"1.000000\" />\n",
+            "  </rdf:RDF>\n",
+            "</x:xmpmeta>\n",
+            "<?xpacket end=\"w\"?>"
+        );
+
+        let original = fs::read(raw.path()).expect("read temp dng");
+        let updated = embed_xmp_packet(&original, legacy_packet.as_bytes()).expect("embed legacy xmp");
+        fs::write(raw.path(), updated).expect("write updated dng");
+
+        let loaded = load_params_from_dng(raw.path())
+            .expect("load")
+            .expect("embedded XMP should exist");
+
+        assert_eq!(loaded.saturation_curve.points, [1.0, 1.0, 1.0, 1.0, 1.0]);
+        assert!(!loaded.saturation_curve.enabled);
     }
 }

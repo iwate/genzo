@@ -1,4 +1,4 @@
-use crate::develop::params::{DevelopParams, ToneCurve, WhiteBalance, EXPOSURE_RANGE, NOISE_REDUCTION_RANGE};
+use crate::develop::params::{DevelopParams, ToneCurve, SaturationCurve, WhiteBalance, EXPOSURE_RANGE, NOISE_REDUCTION_RANGE};
 use crate::develop::save;
 use crate::ui::{
     info_bar::ExifInfo,
@@ -100,6 +100,7 @@ pub struct DecodeResult {
     pub white_balance: WhiteBalance,
     pub noise_reduction: u32,
     pub tone_curve: ToneCurve,
+    pub saturation_curve: SaturationCurve,
 }
 
 struct LibRawHandle {
@@ -159,12 +160,13 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
 
     if let Some(saved) = &saved_params {
         apply_tone_curve_postprocess(&mut image, &saved.tone_curve);
+        apply_saturation_curve_postprocess(&mut image, &saved.saturation_curve);
     }
 
     let exif = extract_exif(handle.as_ptr());
     let (exposure, highlight_recovery, white_balance, noise_reduction) =
         extract_auto_adjust(handle.as_ptr());
-    let (exposure, highlight_recovery, white_balance, noise_reduction, tone_curve) =
+    let (exposure, highlight_recovery, white_balance, noise_reduction, tone_curve, saturation_curve) =
         if let Some(saved) = saved_params {
             (
                 saved.exposure,
@@ -172,9 +174,10 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
                 saved.white_balance,
                 saved.noise_reduction,
                 saved.tone_curve,
+                saved.saturation_curve,
             )
         } else {
-            (exposure, highlight_recovery, white_balance, noise_reduction, ToneCurve::default())
+            (exposure, highlight_recovery, white_balance, noise_reduction, ToneCurve::default(), SaturationCurve::default())
         };
     let metadata = extract_metadata(path).unwrap_or_default();
 
@@ -187,6 +190,7 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
         white_balance,
         noise_reduction,
         tone_curve,
+        saturation_curve,
     })
 }
 
@@ -218,6 +222,7 @@ pub fn decode_with_params(path: &Path, params: &DevelopParams) -> Result<DecodeR
     unsafe { ffi::libraw_dcraw_clear_mem(processed) };
 
     apply_tone_curve_postprocess(&mut image, &params.tone_curve);
+    apply_saturation_curve_postprocess(&mut image, &params.saturation_curve);
 
     // exif and metadata are already populated from the initial file-select decode;
     // skip the expensive re-read on every parameter change.
@@ -230,6 +235,7 @@ pub fn decode_with_params(path: &Path, params: &DevelopParams) -> Result<DecodeR
         white_balance: params.white_balance.clone(),
         noise_reduction: params.noise_reduction,
         tone_curve: params.tone_curve.clone(),
+        saturation_curve: params.saturation_curve.clone(),
     })
 }
 
@@ -266,6 +272,7 @@ pub fn decode_with_params_from_bytes(raw_bytes: &[u8], params: &DevelopParams) -
     unsafe { ffi::libraw_dcraw_clear_mem(processed) };
 
     apply_tone_curve_postprocess(&mut image, &params.tone_curve);
+    apply_saturation_curve_postprocess(&mut image, &params.saturation_curve);
 
     Ok(DecodeResult {
         image,
@@ -276,6 +283,7 @@ pub fn decode_with_params_from_bytes(raw_bytes: &[u8], params: &DevelopParams) -
         white_balance: params.white_balance.clone(),
         noise_reduction: params.noise_reduction,
         tone_curve: params.tone_curve.clone(),
+        saturation_curve: params.saturation_curve.clone(),
     })
 }
 
@@ -323,6 +331,7 @@ pub fn decode_for_export(path: &Path, params: &DevelopParams) -> Result<DecodeRe
     unsafe { ffi::libraw_dcraw_clear_mem(processed) };
 
     apply_tone_curve_postprocess(&mut image, &params.tone_curve);
+    apply_saturation_curve_postprocess(&mut image, &params.saturation_curve);
 
     let exif = extract_exif(handle.as_ptr());
     let metadata = extract_metadata(path).unwrap_or_default();
@@ -336,6 +345,7 @@ pub fn decode_for_export(path: &Path, params: &DevelopParams) -> Result<DecodeRe
         white_balance: params.white_balance.clone(),
         noise_reduction: params.noise_reduction,
         tone_curve: params.tone_curve.clone(),
+        saturation_curve: params.saturation_curve.clone(),
     })
 }
 
@@ -531,6 +541,130 @@ fn interpolate_curve_y(curve: &ToneCurve, x: f32) -> f32 {
     ys[ys.len() - 1].clamp(0.0, 1.0)
 }
 
+/// Convert RGB (0-1 range) to HSL (H: 0-1 hue, S: 0-1 saturation, L: 0-1 lightness)
+fn rgb_to_hsl(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.0;
+
+    if (max - min).abs() < f32::EPSILON {
+        (0.0, 0.0, l)
+    } else {
+        let d = max - min;
+        let s = if l > 0.5 {
+            d / (2.0 - max - min)
+        } else {
+            d / (max + min)
+        };
+
+        let h = if (max - r).abs() < f32::EPSILON {
+            (((g - b) / d) % 6.0) / 6.0
+        } else if (max - g).abs() < f32::EPSILON {
+            (((b - r) / d) + 2.0) / 6.0
+        } else {
+            (((r - g) / d) + 4.0) / 6.0
+        };
+
+        let h = if h < 0.0 { h + 1.0 } else { h };
+        (h, s.clamp(0.0, 1.0), l)
+    }
+}
+
+/// Convert HSL back to RGB (0-1 range)
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
+    if s < f32::EPSILON {
+        (l, l, l)
+    } else {
+        let c = if l < 0.5 {
+            l * s * 2.0
+        } else {
+            (2.0 - l * 2.0) * s
+        };
+        let h = (h * 6.0) % 6.0;
+        let x = c * (1.0 - ((h % 2.0) - 1.0).abs());
+        let m = l - c / 2.0;
+
+        let (r, g, b) = match h.floor() as i32 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+
+        ((r + m).clamp(0.0, 1.0), (g + m).clamp(0.0, 1.0), (b + m).clamp(0.0, 1.0))
+    }
+}
+
+fn apply_saturation_curve_postprocess(image: &mut DynamicImage, curve: &SaturationCurve) {
+    if !curve.enabled {
+        return;
+    }
+
+    match image {
+        DynamicImage::ImageRgb8(img) => {
+            for px in img.pixels_mut() {
+                let r = px.0[0] as f32 / 255.0;
+                let g = px.0[1] as f32 / 255.0;
+                let b = px.0[2] as f32 / 255.0;
+
+                let (h, s, l) = rgb_to_hsl(r, g, b);
+
+                // Interpolate saturation multiplier from curve using lightness as x-coordinate
+                let sat_multiplier = interpolate_saturation_curve(curve, l);
+                let s_adjusted = (s * sat_multiplier).clamp(0.0, 1.0);
+
+                let (r_out, g_out, b_out) = hsl_to_rgb(h, s_adjusted, l);
+                px.0[0] = (r_out * 255.0).round().clamp(0.0, 255.0) as u8;
+                px.0[1] = (g_out * 255.0).round().clamp(0.0, 255.0) as u8;
+                px.0[2] = (b_out * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        DynamicImage::ImageRgb16(img) => {
+            for px in img.pixels_mut() {
+                let r = px.0[0] as f32 / 65535.0;
+                let g = px.0[1] as f32 / 65535.0;
+                let b = px.0[2] as f32 / 65535.0;
+
+                let (h, s, l) = rgb_to_hsl(r, g, b);
+
+                let sat_multiplier = interpolate_saturation_curve(curve, l);
+                let s_adjusted = (s * sat_multiplier).clamp(0.0, 1.0);
+
+                let (r_out, g_out, b_out) = hsl_to_rgb(h, s_adjusted, l);
+                px.0[0] = (r_out * 65535.0).round().clamp(0.0, 65535.0) as u16;
+                px.0[1] = (g_out * 65535.0).round().clamp(0.0, 65535.0) as u16;
+                px.0[2] = (b_out * 65535.0).round().clamp(0.0, 65535.0) as u16;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn interpolate_saturation_curve(curve: &SaturationCurve, x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    let xs = SaturationCurve::FIXED_X;
+    let ys = curve.points;
+
+    for seg in 0..(xs.len() - 1) {
+        let x0 = xs[seg];
+        let x1 = xs[seg + 1];
+        if x >= x0 && x <= x1 {
+            let y0 = ys[seg].clamp(0.0, 2.0);
+            let y1 = ys[seg + 1].clamp(0.0, 2.0);
+            let t = if (x1 - x0).abs() < f32::EPSILON {
+                0.0
+            } else {
+                (x - x0) / (x1 - x0)
+            };
+            return (y0 + (y1 - y0) * t).clamp(0.0, 2.0);
+        }
+    }
+
+    ys[ys.len() - 1].clamp(0.0, 2.0)
+}
+
 fn extract_exif(ptr: *mut ffi::libraw_data_t) -> ExifInfo {
     let width = unsafe { ffi::libraw_get_iwidth(ptr) }.max(0) as u32;
     let height = unsafe { ffi::libraw_get_iheight(ptr) }.max(0) as u32;
@@ -713,6 +847,7 @@ mod tests {
             white_balance: WhiteBalance { r: 2.0, g1: 1.0, b: 1.5, g2: 1.0 },
             noise_reduction: 100,
             tone_curve: Default::default(),
+            saturation_curve: Default::default(),
         };
         let result = decode_with_params(path, &params).expect("decode");
         // Result should reflect the applied params.
@@ -743,6 +878,7 @@ mod tests {
             white_balance: WhiteBalance { r: 2.2, g1: 1.0, b: 1.6, g2: 1.0 },
             noise_reduction: 120,
             tone_curve: Default::default(),
+            saturation_curve: Default::default(),
         };
 
         crate::develop::save::save_params_to_dng(tmp.path(), &params)

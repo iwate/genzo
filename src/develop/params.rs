@@ -52,6 +52,14 @@ pub const TONE_CURVE_RANGE: ParamRange<f32> = ParamRange {
     large_step: 0.10,
 };
 
+pub const SATURATION_CURVE_RANGE: ParamRange<f32> = ParamRange {
+    min: 0.0,
+    max: 2.0,
+    default: 1.0,
+    step: 0.01,
+    large_step: 0.10,
+};
+
 pub const JPEG_QUALITY_RANGE: ParamRange<u8> = ParamRange {
     min: 1,
     max: 100,
@@ -189,6 +197,40 @@ impl ToneCurve {
     }
 }
 
+/// Saturation curve with 5 fixed x-coordinates: [0.0, 0.25, 0.5, 0.75, 1.0].
+/// Only y-values (range [0,2]) are editable, where 1.0 = neutral, 0.0 = desaturate, 2.0 = double saturation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SaturationCurve {
+    /// Y-values (saturation multipliers) for the 5 fixed control points.
+    /// x-values are always [0, 0.25, 0.5, 0.75, 1.0] (brightness bins).
+    pub points: [f32; 5],
+    /// Whether saturation curve is enabled.
+    pub enabled: bool,
+}
+
+impl Default for SaturationCurve {
+    fn default() -> Self {
+        Self {
+            // Neutral curve by default: saturation multiplier = 1.0 for all points.
+            points: [1.0, 1.0, 1.0, 1.0, 1.0],
+            enabled: false,
+        }
+    }
+}
+
+impl SaturationCurve {
+    /// Fixed x-coordinates for the 5 control points (brightness values).
+    pub const FIXED_X: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+
+    /// Neutral curve: saturation multiplier = 1.0 for all points.
+    pub fn neutral() -> Self {
+        Self {
+            points: [1.0, 1.0, 1.0, 1.0, 1.0],
+            enabled: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WhiteBalance {
     pub r: f32,
@@ -220,6 +262,8 @@ pub struct DevelopParams {
     pub noise_reduction: u32,
     #[serde(default)]
     pub tone_curve: ToneCurve,
+    #[serde(default)]
+    pub saturation_curve: SaturationCurve,
 }
 
 fn default_exposure() -> f64 {
@@ -234,6 +278,10 @@ fn default_noise_reduction() -> u32 {
     NOISE_REDUCTION_RANGE.default
 }
 
+fn default_saturation_curve() -> SaturationCurve {
+    SaturationCurve::default()
+}
+
 impl Default for DevelopParams {
     fn default() -> Self {
         Self {
@@ -242,6 +290,7 @@ impl Default for DevelopParams {
             white_balance: WhiteBalance::default(),
             noise_reduction: default_noise_reduction(),
             tone_curve: ToneCurve::default(),
+            saturation_curve: default_saturation_curve(),
         }
     }
 }
@@ -290,6 +339,15 @@ impl DevelopParams {
                 *y = y.clamp(0.0, 1.0);
             }
         }
+
+        // Clamp saturation curve y-values to [0, 2]
+        for y in &mut self.saturation_curve.points {
+            if y.is_nan() || y.is_infinite() {
+                *y = 1.0;
+            } else {
+                *y = y.clamp(SATURATION_CURVE_RANGE.min, SATURATION_CURVE_RANGE.max);
+            }
+        }
     }
 }
 
@@ -307,6 +365,9 @@ mod tests {
         assert_eq!(params.tone_curve, ToneCurve::default());
         assert_eq!(params.tone_curve.points, [0.0, 0.25, 0.5, 0.75, 1.0]);
         assert!(!params.tone_curve.enabled);
+        assert_eq!(params.saturation_curve, SaturationCurve::default());
+        assert_eq!(params.saturation_curve.points, [1.0, 1.0, 1.0, 1.0, 1.0]);
+        assert!(!params.saturation_curve.enabled);
     }
 
     #[test]
@@ -318,6 +379,10 @@ mod tests {
             noise_reduction: 0,
             tone_curve: ToneCurve {
                 points: [0.0, 0.2, 0.6, 0.8, 1.0],
+                enabled: true,
+            },
+            saturation_curve: SaturationCurve {
+                points: [1.0, 0.9, 1.1, 1.2, 1.0],
                 enabled: true,
             },
         };
@@ -354,6 +419,10 @@ mod tests {
                 points: [-0.5, 0.2, 0.5, 1.5, 2.0],
                 enabled: true,
             },
+            saturation_curve: SaturationCurve {
+                points: [-1.0, 0.5, 1.0, 2.5, 3.0],
+                enabled: true,
+            },
         };
         params.clamp_in_place();
         assert_eq!(params.exposure, EXPOSURE_RANGE.max);
@@ -367,6 +436,11 @@ mod tests {
         assert_eq!(params.tone_curve.points[2], 0.5);
         assert_eq!(params.tone_curve.points[3], 1.0);
         assert_eq!(params.tone_curve.points[4], 1.0);
+        assert_eq!(params.saturation_curve.points[0], 0.0);
+        assert_eq!(params.saturation_curve.points[1], 0.5);
+        assert_eq!(params.saturation_curve.points[2], 1.0);
+        assert_eq!(params.saturation_curve.points[3], 2.0);
+        assert_eq!(params.saturation_curve.points[4], 2.0);
     }
 
     #[test]
@@ -380,6 +454,10 @@ mod tests {
                 points: [f32::NAN, f32::INFINITY, 0.5, f32::NEG_INFINITY, 0.75],
                 enabled: true,
             },
+            saturation_curve: SaturationCurve {
+                points: [f32::NAN, f32::INFINITY, 1.0, f32::NEG_INFINITY, 1.5],
+                enabled: true,
+            },
         };
         params.clamp_in_place();
         assert_eq!(params.exposure, EXPOSURE_RANGE.default);
@@ -390,6 +468,11 @@ mod tests {
         assert_eq!(params.tone_curve.points[2], 0.5);
         assert_eq!(params.tone_curve.points[3], 0.5);
         assert_eq!(params.tone_curve.points[4], 0.75);
+        assert_eq!(params.saturation_curve.points[0], 1.0);
+        assert_eq!(params.saturation_curve.points[1], 1.0);
+        assert_eq!(params.saturation_curve.points[2], 1.0);
+        assert_eq!(params.saturation_curve.points[3], 1.0);
+        assert_eq!(params.saturation_curve.points[4], 1.5);
     }
 
     #[test]

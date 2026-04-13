@@ -504,6 +504,7 @@ impl App {
                     self.state.params.white_balance = decoded.white_balance.clone();
                     self.state.params.noise_reduction = decoded.noise_reduction;
                     self.state.params.tone_curve = decoded.tone_curve.clone();
+                    self.state.params.saturation_curve = decoded.saturation_curve.clone();
                     self.state.control_panel_state =
                         control_panel::ControlPanelState::new(&self.state.params);
                 }
@@ -925,6 +926,8 @@ fn rect_contains(rect: Rect, column: u16, row: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::develop::{params::SaturationCurve, WhiteBalance};
+    use image::DynamicImage;
     use crossterm::event::{MouseButton, MouseEventKind};
     use ratatui::layout::Rect;
     use ratatui_image::picker::Picker;
@@ -1019,5 +1022,36 @@ mod tests {
         assert_eq!(pane_focus_at_mouse(&state, 22, 3), Some(PaneFocus::ControlPanel));
         assert_eq!(pane_focus_at_mouse(&state, 3, 3), Some(PaneFocus::Filer));
         assert_eq!(pane_focus_at_mouse(&state, 42, 4), Some(PaneFocus::Preview));
+    }
+
+    #[test]
+    fn file_select_result_reflects_saturation_curve_into_params() {
+        let mut app = make_app();
+        let saturation_curve = SaturationCurve {
+            points: [0.8, 0.9, 1.1, 1.3, 1.5],
+            enabled: true,
+        };
+
+        app.handle_develop_result(DevelopMessage::Success {
+            result: decode::DecodeResult {
+                image: DynamicImage::new_rgb8(1, 1),
+                exif: ExifInfo::default(),
+                metadata: Vec::new(),
+                exposure: 0.3,
+                highlight_recovery: 2,
+                white_balance: WhiteBalance {
+                    r: 1.2,
+                    g1: 1.0,
+                    b: 1.1,
+                    g2: 1.0,
+                },
+                noise_reduction: 20,
+                tone_curve: Default::default(),
+                saturation_curve: saturation_curve.clone(),
+            },
+            source: DevelopSource::FileSelect,
+        });
+
+        assert_eq!(app.state.params.saturation_curve, saturation_curve);
     }
 }

@@ -1,7 +1,7 @@
 use crate::app::{AppState, ControlTab, PaneFocus};
 use crate::develop::params::{
     DevelopParams, EXPOSURE_RANGE, HIGHLIGHT_RECOVERY_RANGE, NOISE_REDUCTION_RANGE,
-    WHITE_BALANCE_RANGE, TONE_CURVE_RANGE, ToneCurve,
+    WHITE_BALANCE_RANGE, TONE_CURVE_RANGE, SATURATION_CURVE_RANGE, ToneCurve, SaturationCurve,
 };
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::{
@@ -15,10 +15,11 @@ use ratatui::{
 
 // ─── State ──────────────────────────────────────────────────────────────────
 
-/// Param items addressable by `selected_param_index` (0-7).
-const PARAM_COUNT: usize = 8;
+/// Param items addressable by `selected_param_index` (0-8).
+const PARAM_COUNT: usize = 9;
 
 const TONE_CURVE_PARAM_INDEX: usize = 7;
+const SATURATION_CURVE_PARAM_INDEX: usize = 8;
 const TONE_CURVE_POINT_COUNT: usize = 5;
 
 fn tone_curve_block_height() -> u16 {
@@ -26,8 +27,13 @@ fn tone_curve_block_height() -> u16 {
     (TONE_CURVE_POINT_COUNT as u16 * 2) + 2
 }
 
+fn saturation_curve_block_height() -> u16 {
+    // Same as tone curve: label row + slider row per point, plus top/bottom border
+    (TONE_CURVE_POINT_COUNT as u16 * 2) + 2
+}
+
 pub struct ControlPanelState {
-    /// Index of the currently edited param (0=Exposure … 7=Tone Curve).
+    /// Index of the currently edited param (0=Exposure … 7=Tone Curve, 8=Saturation Curve).
     pub selected_param_index: usize,
     /// YAML editor text, stored as lines.
     pub yaml_lines: Vec<String>,
@@ -38,6 +44,8 @@ pub struct ControlPanelState {
     pub last_yaml_error: Option<String>,
     /// Selected tone curve point index (0..4).
     pub selected_tone_curve_point_index: usize,
+    /// Selected saturation curve point index (0..4).
+    pub selected_saturation_curve_point_index: usize,
 }
 
 impl ControlPanelState {
@@ -51,6 +59,7 @@ impl ControlPanelState {
             yaml_dirty: false,
             last_yaml_error: None,
             selected_tone_curve_point_index: 2,
+            selected_saturation_curve_point_index: 2,
         }
     }
 
@@ -272,6 +281,20 @@ fn render_params_tab(frame: &mut Frame, state: &AppState, area: Rect) {
             cp.selected_tone_curve_point_index,
             selected,
         );
+        y += tone_h;
+    }
+
+    // ── Saturation Curve (index 8) ────────────────────────────────────────
+    let sat_h = saturation_curve_block_height();
+    if remaining!() >= sat_h {
+        let selected = focused && cp.selected_param_index == SATURATION_CURVE_PARAM_INDEX;
+        render_saturation_curve_block(
+            frame,
+            Rect::new(x, y, w, sat_h),
+            &p.saturation_curve,
+            cp.selected_saturation_curve_point_index,
+            selected,
+        );
     }
 }
 
@@ -385,6 +408,86 @@ fn render_tone_curve_block(
     }
 }
 
+fn render_saturation_curve_block(
+    frame: &mut Frame,
+    area: Rect,
+    curve: &SaturationCurve,
+    selected_point: usize,
+    selected: bool,
+) {
+    let border_style = if selected {
+        Style::default().fg(Color::Cyan)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
+    let title_style = if selected {
+        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::White)
+    };
+    let state_label = if curve.enabled { "ON" } else { "OFF" };
+    let block = Block::default()
+        .title(Span::styled(
+            format!(" Saturation Curve [{}] ", state_label),
+            title_style,
+        ))
+        .borders(Borders::ALL)
+        .border_style(border_style);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.height < 2 || inner.width < 5 {
+        return;
+    }
+
+    let mut wy = inner.y;
+    for idx in 0..TONE_CURVE_POINT_COUNT {
+        if wy + 2 > inner.y + inner.height {
+            break;
+        }
+        let x_label = SaturationCurve::FIXED_X[idx];
+        let y_val = curve.points[idx].clamp(0.0, 2.0);
+        let sel = idx == selected_point;
+
+        let label_line = Line::from(vec![
+            Span::styled(
+                format!(" P{} x={:.2} y={:.2} ", idx + 1, x_label, y_val),
+                if sel {
+                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::White)
+                },
+            ),
+            Span::styled(
+                if idx == 0 { "  (↑↓:point ←→:value)" } else { "" },
+                Style::default().fg(Color::DarkGray),
+            ),
+        ]);
+        frame.render_widget(
+            Paragraph::new(label_line),
+            Rect::new(inner.x, wy, inner.width, 1),
+        );
+        wy += 1;
+
+        let slider_str = build_slider(y_val as f64 / 2.0, inner.width.saturating_sub(2) as usize);
+        let slider_line = Line::from(Span::styled(
+            format!(" {} ", slider_str),
+            if sel {
+                Style::default().fg(Color::Yellow)
+            } else if selected {
+                Style::default().fg(Color::White)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            },
+        ));
+        frame.render_widget(
+            Paragraph::new(slider_line),
+            Rect::new(inner.x, wy, inner.width, 1),
+        );
+        wy += 1;
+    }
+}
+
 fn tone_curve_block_area_from_content(content: Rect) -> Option<Rect> {
     let mut y = content.y;
 
@@ -415,6 +518,18 @@ fn tone_curve_block_area_from_content(content: Rect) -> Option<Rect> {
     }
 
     Some(Rect::new(content.x, y, content.width, tone_h))
+}
+
+fn saturation_curve_block_area_from_content(content: Rect) -> Option<Rect> {
+    let tone_area = tone_curve_block_area_from_content(content)?;
+    let sat_y = tone_area.y + tone_area.height;
+    let sat_h = saturation_curve_block_height();
+
+    if content.height < sat_y.saturating_sub(content.y) + sat_h {
+        return None;
+    }
+
+    Some(Rect::new(content.x, sat_y, content.width, sat_h))
 }
 
 /// Build a fixed-width slider string like `████░░░░` based on 0.0-1.0 ratio.
@@ -523,6 +638,13 @@ fn handle_params_event(
                         }
                         return None;
                     }
+                    if state.control_panel_state.selected_param_index == SATURATION_CURVE_PARAM_INDEX {
+                        let cp = &mut state.control_panel_state;
+                        if cp.selected_saturation_curve_point_index > 0 {
+                            cp.selected_saturation_curve_point_index -= 1;
+                        }
+                        return None;
+                    }
                     if state.control_panel_state.selected_param_index > 0 {
                         state.control_panel_state.selected_param_index -= 1;
                     }
@@ -533,6 +655,13 @@ fn handle_params_event(
                         let cp = &mut state.control_panel_state;
                         if cp.selected_tone_curve_point_index + 1 < TONE_CURVE_POINT_COUNT {
                             cp.selected_tone_curve_point_index += 1;
+                        }
+                        return None;
+                    }
+                    if state.control_panel_state.selected_param_index == SATURATION_CURVE_PARAM_INDEX {
+                        let cp = &mut state.control_panel_state;
+                        if cp.selected_saturation_curve_point_index + 1 < TONE_CURVE_POINT_COUNT {
+                            cp.selected_saturation_curve_point_index += 1;
                         }
                         return None;
                     }
@@ -548,6 +677,7 @@ fn handle_params_event(
                         &mut state.params,
                         state.control_panel_state.selected_param_index,
                         state.control_panel_state.selected_tone_curve_point_index,
+                        state.control_panel_state.selected_saturation_curve_point_index,
                         if shift { StepSize::Large } else { StepSize::Small },
                         Direction::Up,
                     );
@@ -563,6 +693,7 @@ fn handle_params_event(
                         &mut state.params,
                         state.control_panel_state.selected_param_index,
                         state.control_panel_state.selected_tone_curve_point_index,
+                        state.control_panel_state.selected_saturation_curve_point_index,
                         if shift { StepSize::Large } else { StepSize::Small },
                         Direction::Down,
                     );
@@ -580,6 +711,7 @@ fn handle_params_event(
                         &mut state.params,
                         state.control_panel_state.selected_param_index,
                         state.control_panel_state.selected_tone_curve_point_index,
+                        state.control_panel_state.selected_saturation_curve_point_index,
                     );
                     state.control_panel_state.sync_yaml_from_params(&state.params);
                     Some(ControlPanelAction::RequestDevelop(state.params.clone()))
@@ -602,6 +734,18 @@ fn handle_params_event(
                 let changed = set_tone_curve_point_from_ratio(&mut state.params, point_idx, ratio);
                 if changed {
                     state.params.tone_curve.enabled = true;
+                    state.control_panel_state.sync_yaml_from_params(&state.params);
+                    return Some(ControlPanelAction::RequestDevelop(state.params.clone()));
+                }
+                return None;
+            }
+
+            if let Some((point_idx, ratio)) = saturation_curve_hit_test(state, mouse.column, mouse.row) {
+                state.control_panel_state.selected_param_index = SATURATION_CURVE_PARAM_INDEX;
+                state.control_panel_state.selected_saturation_curve_point_index = point_idx;
+                let changed = set_saturation_curve_point_from_ratio(&mut state.params, point_idx, ratio);
+                if changed {
+                    state.params.saturation_curve.enabled = true;
                     state.control_panel_state.sync_yaml_from_params(&state.params);
                     return Some(ControlPanelAction::RequestDevelop(state.params.clone()));
                 }
@@ -754,6 +898,55 @@ fn tone_curve_hit_test(state: &AppState, column: u16, row: u16) -> Option<(usize
     None
 }
 
+fn saturation_curve_hit_test(state: &AppState, column: u16, row: u16) -> Option<(usize, f64)> {
+    let area = state.ui_state.control_panel_area?;
+    if area.width < 3 || area.height < 3 {
+        return None;
+    }
+
+    let outer_inner = Rect::new(
+        area.x + 1,
+        area.y + 1,
+        area.width.saturating_sub(2),
+        area.height.saturating_sub(2),
+    );
+    if outer_inner.height < 2 {
+        return None;
+    }
+
+    let content = Rect::new(
+        outer_inner.x,
+        outer_inner.y + 1,
+        outer_inner.width,
+        outer_inner.height.saturating_sub(1),
+    );
+    if content.width < 8 || content.height == 0 {
+        return None;
+    }
+
+    let sat_area = saturation_curve_block_area_from_content(content)?;
+    if row < sat_area.y || row >= sat_area.y + sat_area.height || column < sat_area.x || column >= sat_area.x + sat_area.width {
+        return None;
+    }
+
+    let inner_x = sat_area.x + 1;
+    let inner_w = sat_area.width.saturating_sub(2);
+    if inner_w < 10 {
+        return None;
+    }
+
+    let inner_y = sat_area.y + 1;
+    for idx in 0..TONE_CURVE_POINT_COUNT {
+        let slider_row = inner_y + (idx as u16) * 2 + 1;
+        if row == slider_row {
+            let ratio = ratio_from_column(column, inner_x, inner_w);
+            return Some((idx, ratio));
+        }
+    }
+
+    None
+}
+
 fn ratio_from_column(column: u16, track_x: u16, track_width: u16) -> f64 {
     if track_width <= 1 {
         return 0.0;
@@ -807,6 +1000,9 @@ fn set_param_from_ratio(params: &mut DevelopParams, idx: usize, ratio: f64) -> b
             params.noise_reduction = quantized.clamp(min, max).round() as u32;
             params.noise_reduction != old
         }
+        SATURATION_CURVE_PARAM_INDEX => {
+            set_saturation_curve_point_from_ratio(params, 2, r)
+        }
         _ => false,
     }
 }
@@ -820,6 +1016,18 @@ fn set_tone_curve_point_from_ratio(params: &mut DevelopParams, point_idx: usize,
     let quantized = (r / TONE_CURVE_RANGE.step).round() * TONE_CURVE_RANGE.step;
     params.tone_curve.points[point_idx] = quantized.clamp(TONE_CURVE_RANGE.min, TONE_CURVE_RANGE.max);
     (params.tone_curve.points[point_idx] - old).abs() > f32::EPSILON
+}
+
+fn set_saturation_curve_point_from_ratio(params: &mut DevelopParams, point_idx: usize, ratio: f64) -> bool {
+    if point_idx >= TONE_CURVE_POINT_COUNT {
+        return false;
+    }
+    let old = params.saturation_curve.points[point_idx];
+    let r = ratio.clamp(0.0, 1.0) as f32;
+    let val = SATURATION_CURVE_RANGE.min + r * (SATURATION_CURVE_RANGE.max - SATURATION_CURVE_RANGE.min);
+    let quantized = (val / SATURATION_CURVE_RANGE.step).round() * SATURATION_CURVE_RANGE.step;
+    params.saturation_curve.points[point_idx] = quantized.clamp(SATURATION_CURVE_RANGE.min, SATURATION_CURVE_RANGE.max);
+    (params.saturation_curve.points[point_idx] - old).abs() > f32::EPSILON
 }
 
 fn handle_yaml_event(
@@ -981,6 +1189,7 @@ fn adjust_param(
     params: &mut DevelopParams,
     idx: usize,
     tone_curve_point_idx: usize,
+    saturation_curve_point_idx: usize,
     step: StepSize,
     dir: Direction,
 ) -> bool {
@@ -1023,11 +1232,30 @@ fn adjust_param(
             params.tone_curve.enabled = true;
             (params.tone_curve.points[point_idx] - old).abs() > f32::EPSILON
         }
+        SATURATION_CURVE_PARAM_INDEX => {
+            let point_idx = saturation_curve_point_idx.min(TONE_CURVE_POINT_COUNT - 1);
+            let delta = match step {
+                StepSize::Small => SATURATION_CURVE_RANGE.step as f64,
+                StepSize::Large => SATURATION_CURVE_RANGE.large_step as f64,
+            };
+            let old = params.saturation_curve.points[point_idx];
+            let v = (old as f64 + sign * delta)
+                .clamp(SATURATION_CURVE_RANGE.min as f64, SATURATION_CURVE_RANGE.max as f64)
+                as f32;
+            params.saturation_curve.points[point_idx] = v;
+            params.saturation_curve.enabled = true;
+            (params.saturation_curve.points[point_idx] - old).abs() > f32::EPSILON
+        }
         _ => false,
     }
 }
 
-fn reset_param(params: &mut DevelopParams, idx: usize, _tone_curve_point_idx: usize) {
+fn reset_param(
+    params: &mut DevelopParams,
+    idx: usize,
+    _tone_curve_point_idx: usize,
+    _saturation_curve_point_idx: usize,
+) {
     match idx {
         0 => params.exposure = EXPOSURE_RANGE.default,
         1 => params.highlight_recovery = HIGHLIGHT_RECOVERY_RANGE.default,
@@ -1036,6 +1264,7 @@ fn reset_param(params: &mut DevelopParams, idx: usize, _tone_curve_point_idx: us
         }
         6 => params.noise_reduction = NOISE_REDUCTION_RANGE.default,
         TONE_CURVE_PARAM_INDEX => params.tone_curve = ToneCurve::linear(),
+        SATURATION_CURVE_PARAM_INDEX => params.saturation_curve = SaturationCurve::neutral(),
         _ => {}
     }
 }

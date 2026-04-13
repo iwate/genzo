@@ -5,6 +5,7 @@ pub const GENZO_XMP_NS: &str = "https://genzo.app/ns/1.0/";
 
 pub fn build_xmp_packet(params: &DevelopParams) -> String {
     let tc = &params.tone_curve;
+    let sc = &params.saturation_curve;
     format!(
         concat!(
             "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n",
@@ -19,7 +20,11 @@ pub fn build_xmp_packet(params: &DevelopParams) -> String {
             "genzo:ToneCurveEnabled=\"{tc_enabled}\" ",
             "genzo:ToneCurveP0=\"{tc_p0:.6}\" genzo:ToneCurveP1=\"{tc_p1:.6}\" ",
             "genzo:ToneCurveP2=\"{tc_p2:.6}\" genzo:ToneCurveP3=\"{tc_p3:.6}\" ",
-            "genzo:ToneCurveP4=\"{tc_p4:.6}\" />\n",
+            "genzo:ToneCurveP4=\"{tc_p4:.6}\" ",
+            "genzo:SaturationCurveEnabled=\"{sc_enabled}\" ",
+            "genzo:SaturationCurveP0=\"{sc_p0:.6}\" genzo:SaturationCurveP1=\"{sc_p1:.6}\" ",
+            "genzo:SaturationCurveP2=\"{sc_p2:.6}\" genzo:SaturationCurveP3=\"{sc_p3:.6}\" ",
+            "genzo:SaturationCurveP4=\"{sc_p4:.6}\" />\n",
             "  </rdf:RDF>\n",
             "</x:xmpmeta>\n",
             "<?xpacket end=\"w\"?>"
@@ -38,6 +43,12 @@ pub fn build_xmp_packet(params: &DevelopParams) -> String {
         tc_p2 = tc.points[2],
         tc_p3 = tc.points[3],
         tc_p4 = tc.points[4],
+        sc_enabled = sc.enabled,
+        sc_p0 = sc.points[0],
+        sc_p1 = sc.points[1],
+        sc_p2 = sc.points[2],
+        sc_p3 = sc.points[3],
+        sc_p4 = sc.points[4],
     )
 }
 
@@ -97,6 +108,24 @@ pub fn parse_xmp_packet(xml: &str) -> Result<Option<DevelopParams>> {
         if let Some(value) = node.attribute((GENZO_XMP_NS, "ToneCurveP4")) {
             params.tone_curve.points[4] = parse_attr(value, "ToneCurveP4")?;
         }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "SaturationCurveEnabled")) {
+            params.saturation_curve.enabled = parse_attr(value, "SaturationCurveEnabled")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "SaturationCurveP0")) {
+            params.saturation_curve.points[0] = parse_attr(value, "SaturationCurveP0")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "SaturationCurveP1")) {
+            params.saturation_curve.points[1] = parse_attr(value, "SaturationCurveP1")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "SaturationCurveP2")) {
+            params.saturation_curve.points[2] = parse_attr(value, "SaturationCurveP2")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "SaturationCurveP3")) {
+            params.saturation_curve.points[3] = parse_attr(value, "SaturationCurveP3")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "SaturationCurveP4")) {
+            params.saturation_curve.points[4] = parse_attr(value, "SaturationCurveP4")?;
+        }
         params.clamp_in_place();
         return Ok(Some(params));
     }
@@ -132,6 +161,7 @@ mod tests {
             },
             noise_reduction: 50,
             tone_curve: Default::default(),
+            saturation_curve: Default::default(),
         };
 
         let packet = build_xmp_packet(&params);
@@ -164,6 +194,30 @@ mod tests {
         assert!((decoded.tone_curve.points[2] - 0.52).abs() < 1e-5);
         assert!((decoded.tone_curve.points[3] - 0.85).abs() < 1e-5);
         assert!((decoded.tone_curve.points[4] - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn saturation_curve_round_trip() {
+        use crate::develop::params::SaturationCurve;
+        let params = DevelopParams {
+            saturation_curve: SaturationCurve {
+                points: [0.8, 0.9, 1.1, 1.3, 1.5],
+                enabled: true,
+            },
+            ..DevelopParams::default()
+        };
+
+        let packet = build_xmp_packet(&params);
+        let decoded = parse_xmp_packet(&packet)
+            .expect("parse should succeed")
+            .expect("packet should contain genzo params");
+
+        assert!(decoded.saturation_curve.enabled);
+        assert!((decoded.saturation_curve.points[0] - 0.8).abs() < 1e-5);
+        assert!((decoded.saturation_curve.points[1] - 0.9).abs() < 1e-5);
+        assert!((decoded.saturation_curve.points[2] - 1.1).abs() < 1e-5);
+        assert!((decoded.saturation_curve.points[3] - 1.3).abs() < 1e-5);
+        assert!((decoded.saturation_curve.points[4] - 1.5).abs() < 1e-5);
     }
 
     #[test]

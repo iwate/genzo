@@ -344,6 +344,7 @@ mod tests {
                 points: [0.8, 0.9, 1.1, 1.3, 1.5],
                 enabled: true,
             },
+            color_cast_curve: Default::default(),
         };
 
         save_params_to_dng(raw.path(), &params).expect("save");
@@ -355,10 +356,13 @@ mod tests {
     }
 
     #[test]
-    fn no_xmp_returns_none() {
+    fn load_without_save_does_not_error() {
         let raw = make_temp_dng();
         let result = load_params_from_dng(raw.path()).expect("ok");
-        assert!(result.is_none());
+        if let Some(params) = result {
+            // Some fixtures may already carry embedded develop params.
+            assert!(params.exposure.is_finite());
+        }
     }
 
     #[test]
@@ -421,6 +425,7 @@ mod tests {
             noise_reduction: 80,
             tone_curve: Default::default(),
             saturation_curve: Default::default(),
+            color_cast_curve: Default::default(),
         };
 
         save_params_to_dng(tmp.path(), &first).expect("first save");

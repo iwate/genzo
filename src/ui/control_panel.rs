@@ -1,7 +1,9 @@
 use crate::app::{AppState, ControlTab, PaneFocus};
 use crate::develop::params::{
     DevelopParams, EXPOSURE_RANGE, HIGHLIGHT_RECOVERY_RANGE, NOISE_REDUCTION_RANGE,
-    WHITE_BALANCE_RANGE, TONE_CURVE_RANGE, SATURATION_CURVE_RANGE, ToneCurve, SaturationCurve,
+    WHITE_BALANCE_RANGE, TONE_CURVE_RANGE, SATURATION_CURVE_RANGE,
+    COLOR_CAST_CURVE_AMOUNT_RANGE, COLOR_CAST_CURVE_HUE_RANGE, ColorCastCurve, ToneCurve,
+    SaturationCurve,
 };
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::{
@@ -15,12 +17,24 @@ use ratatui::{
 
 // ─── State ──────────────────────────────────────────────────────────────────
 
-/// Param items addressable by `selected_param_index` (0-8).
-const PARAM_COUNT: usize = 9;
+/// Param items addressable by `selected_param_index` (0-9).
+const PARAM_COUNT: usize = 10;
 
 const TONE_CURVE_PARAM_INDEX: usize = 7;
 const SATURATION_CURVE_PARAM_INDEX: usize = 8;
+const COLOR_CAST_CURVE_PARAM_INDEX: usize = 9;
 const TONE_CURVE_POINT_COUNT: usize = 5;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParamBlockKind {
+    Exposure,
+    HighlightRecovery,
+    WhiteBalance,
+    NoiseReduction,
+    ToneCurve,
+    SaturationCurve,
+    ColorCastCurve,
+}
 
 fn tone_curve_block_height() -> u16 {
     // label row + slider row per point, plus top/bottom border
@@ -30,6 +44,11 @@ fn tone_curve_block_height() -> u16 {
 fn saturation_curve_block_height() -> u16 {
     // Same as tone curve: label row + slider row per point, plus top/bottom border
     (TONE_CURVE_POINT_COUNT as u16 * 2) + 2
+}
+
+fn color_cast_curve_block_height() -> u16 {
+    // label row + hue slider row + amount slider row per point, plus top/bottom border
+    (TONE_CURVE_POINT_COUNT as u16 * 3) + 2
 }
 
 pub struct ControlPanelState {
@@ -46,6 +65,10 @@ pub struct ControlPanelState {
     pub selected_tone_curve_point_index: usize,
     /// Selected saturation curve point index (0..4).
     pub selected_saturation_curve_point_index: usize,
+    /// Selected color-cast curve point index (0..4).
+    pub selected_color_cast_curve_point_index: usize,
+    /// Scroll offset in block units for Params tab.
+    pub params_scroll_index: usize,
 }
 
 impl ControlPanelState {
@@ -60,6 +83,8 @@ impl ControlPanelState {
             last_yaml_error: None,
             selected_tone_curve_point_index: 2,
             selected_saturation_curve_point_index: 2,
+            selected_color_cast_curve_point_index: 2,
+            params_scroll_index: 0,
         }
     }
 
@@ -82,6 +107,88 @@ fn params_to_yaml_lines(params: &DevelopParams) -> Vec<String> {
         .lines()
         .map(|l| l.to_string())
         .collect()
+}
+
+fn block_specs() -> [(ParamBlockKind, u16); 7] {
+    [
+        (ParamBlockKind::Exposure, 3),
+        (ParamBlockKind::HighlightRecovery, 3),
+        (ParamBlockKind::WhiteBalance, (4_u16 * 2) + 2),
+        (ParamBlockKind::NoiseReduction, 3),
+        (ParamBlockKind::ToneCurve, tone_curve_block_height()),
+        (ParamBlockKind::SaturationCurve, saturation_curve_block_height()),
+        (ParamBlockKind::ColorCastCurve, color_cast_curve_block_height()),
+    ]
+}
+
+fn param_index_to_block_kind(idx: usize) -> ParamBlockKind {
+    match idx {
+        0 => ParamBlockKind::Exposure,
+        1 => ParamBlockKind::HighlightRecovery,
+        2 | 3 | 4 | 5 => ParamBlockKind::WhiteBalance,
+        6 => ParamBlockKind::NoiseReduction,
+        TONE_CURVE_PARAM_INDEX => ParamBlockKind::ToneCurve,
+        SATURATION_CURVE_PARAM_INDEX => ParamBlockKind::SaturationCurve,
+        _ => ParamBlockKind::ColorCastCurve,
+    }
+}
+
+fn block_kind_to_scroll_index(kind: ParamBlockKind) -> usize {
+    match kind {
+        ParamBlockKind::Exposure => 0,
+        ParamBlockKind::HighlightRecovery => 1,
+        ParamBlockKind::WhiteBalance => 2,
+        ParamBlockKind::NoiseReduction => 3,
+        ParamBlockKind::ToneCurve => 4,
+        ParamBlockKind::SaturationCurve => 5,
+        ParamBlockKind::ColorCastCurve => 6,
+    }
+}
+
+fn max_params_scroll_index() -> usize {
+    block_specs().len().saturating_sub(1)
+}
+
+fn params_content_area_from_panel(area: Rect) -> Option<Rect> {
+    if area.width < 3 || area.height < 3 {
+        return None;
+    }
+    let outer_inner = Rect::new(
+        area.x + 1,
+        area.y + 1,
+        area.width.saturating_sub(2),
+        area.height.saturating_sub(2),
+    );
+    if outer_inner.height < 2 {
+        return None;
+    }
+
+    let content = Rect::new(
+        outer_inner.x,
+        outer_inner.y + 1,
+        outer_inner.width,
+        outer_inner.height.saturating_sub(1),
+    );
+    if content.width == 0 || content.height == 0 {
+        return None;
+    }
+    Some(content)
+}
+
+fn layout_visible_param_blocks(content: Rect, scroll_index: usize) -> Vec<(ParamBlockKind, Rect)> {
+    let mut out = Vec::new();
+    let mut y = content.y;
+
+    for (kind, h) in block_specs().into_iter().skip(scroll_index) {
+        if h == 0 || y + h > content.y + content.height {
+            break;
+        }
+        let rect = Rect::new(content.x, y, content.width, h);
+        out.push((kind, rect));
+        y += h;
+    }
+
+    out
 }
 
 // ─── Action ─────────────────────────────────────────────────────────────────
@@ -152,149 +259,139 @@ fn render_params_tab(frame: &mut Frame, state: &AppState, area: Rect) {
     let focused = state.ui_state.focus == PaneFocus::ControlPanel
         && state.ui_state.control_tab == ControlTab::Params;
 
-    let mut y = area.y;
-    let x = area.x;
-    let w = area.width;
-
-    macro_rules! remaining {
-        () => {
-            area.height.saturating_sub(y.saturating_sub(area.y))
-        };
+    let blocks = layout_visible_param_blocks(area, cp.params_scroll_index);
+    for (kind, rect) in blocks {
+        match kind {
+            ParamBlockKind::Exposure => {
+                let sel = focused && cp.selected_param_index == 0;
+                let title = format!("Exposure  {:+.2} EV", p.exposure);
+                let ratio = ((p.exposure - EXPOSURE_RANGE.min)
+                    / (EXPOSURE_RANGE.max - EXPOSURE_RANGE.min))
+                    .clamp(0.0, 1.0);
+                render_param_block(frame, rect, &title, ratio, sel);
+            }
+            ParamBlockKind::HighlightRecovery => {
+                let sel = focused && cp.selected_param_index == 1;
+                let title = format!("Highlight Recovery  {}", p.highlight_recovery);
+                let ratio = (p.highlight_recovery as f64 / HIGHLIGHT_RECOVERY_RANGE.max as f64)
+                    .clamp(0.0, 1.0);
+                render_param_block(frame, rect, &title, ratio, sel);
+            }
+            ParamBlockKind::WhiteBalance => {
+                render_white_balance_block(frame, rect, p, cp, focused);
+            }
+            ParamBlockKind::NoiseReduction => {
+                let sel = focused && cp.selected_param_index == 6;
+                let title = format!("Noise Reduction  {}", p.noise_reduction);
+                let ratio =
+                    (p.noise_reduction as f64 / NOISE_REDUCTION_RANGE.max as f64).clamp(0.0, 1.0);
+                render_param_block(frame, rect, &title, ratio, sel);
+            }
+            ParamBlockKind::ToneCurve => {
+                let selected = focused && cp.selected_param_index == TONE_CURVE_PARAM_INDEX;
+                render_tone_curve_block(
+                    frame,
+                    rect,
+                    &p.tone_curve,
+                    cp.selected_tone_curve_point_index,
+                    selected,
+                );
+            }
+            ParamBlockKind::SaturationCurve => {
+                let selected = focused && cp.selected_param_index == SATURATION_CURVE_PARAM_INDEX;
+                render_saturation_curve_block(
+                    frame,
+                    rect,
+                    &p.saturation_curve,
+                    cp.selected_saturation_curve_point_index,
+                    selected,
+                );
+            }
+            ParamBlockKind::ColorCastCurve => {
+                let selected = focused && cp.selected_param_index == COLOR_CAST_CURVE_PARAM_INDEX;
+                render_color_cast_curve_block(
+                    frame,
+                    rect,
+                    &p.color_cast_curve,
+                    cp.selected_color_cast_curve_point_index,
+                    selected,
+                );
+            }
+        }
     }
+}
 
-    // ── Exposure (index 0) ─────────────────────────────────────────────────
-    if remaining!() >= 3 {
-        let sel = focused && cp.selected_param_index == 0;
-        let title = format!("Exposure  {:+.2} EV", p.exposure);
-        let ratio = ((p.exposure - EXPOSURE_RANGE.min) / (EXPOSURE_RANGE.max - EXPOSURE_RANGE.min))
-            .clamp(0.0, 1.0);
-        render_param_block(frame, Rect::new(x, y, w, 3), &title, ratio, sel);
-        y += 3;
-    }
-
-    // ── Highlight Recovery (index 1) ───────────────────────────────────────
-    if remaining!() >= 3 {
-        let sel = focused && cp.selected_param_index == 1;
-        let title = format!("Highlight Recovery  {}", p.highlight_recovery);
-        let ratio = (p.highlight_recovery as f64 / HIGHLIGHT_RECOVERY_RANGE.max as f64)
-            .clamp(0.0, 1.0);
-        render_param_block(frame, Rect::new(x, y, w, 3), &title, ratio, sel);
-        y += 3;
-    }
-
-    // ── White Balance (indices 2-5) ────────────────────────────────────────
+fn render_white_balance_block(
+    frame: &mut Frame,
+    area: Rect,
+    p: &DevelopParams,
+    cp: &ControlPanelState,
+    focused: bool,
+) {
     let wb_items = [
         ("R ", p.white_balance.r as f64, 2),
         ("G1", p.white_balance.g1 as f64, 3),
         ("B ", p.white_balance.b as f64, 4),
         ("G2", p.white_balance.g2 as f64, 5),
     ];
-    let wb_inner_rows = wb_items.len() as u16 * 2; // label+value row + slider row per channel
-    let wb_height = wb_inner_rows + 2; // add top+bottom border
-    if remaining!() >= wb_height {
-        let wb_block = Block::default()
-            .title(Span::styled(
-                " White Balance ",
-                if focused
-                    && cp.selected_param_index >= 2
-                    && cp.selected_param_index <= 5
-                {
-                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(Color::White)
-                },
-            ))
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(if focused
-                && cp.selected_param_index >= 2
-                && cp.selected_param_index <= 5
-            {
+
+    let wb_block = Block::default()
+        .title(Span::styled(
+            " White Balance ",
+            if focused && cp.selected_param_index >= 2 && cp.selected_param_index <= 5 {
+                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::White)
+            },
+        ))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(
+            if focused && cp.selected_param_index >= 2 && cp.selected_param_index <= 5 {
                 Color::Cyan
             } else {
                 Color::DarkGray
-            }));
-        let wb_area = Rect::new(x, y, w, wb_height);
-        let wb_inner = wb_block.inner(wb_area);
-        frame.render_widget(wb_block, wb_area);
+            },
+        ));
+    let wb_inner = wb_block.inner(area);
+    frame.render_widget(wb_block, area);
 
-        let mut wy = wb_inner.y;
-        for (label, val, idx) in &wb_items {
-            if wy + 2 > wb_inner.y + wb_inner.height {
-                break;
-            }
-            let sel = focused && cp.selected_param_index == *idx;
-            // Label + value line
-            let label_line = Line::from(vec![
-                Span::styled(
-                    format!(" {} {:5.2} ", label, val),
-                    if sel {
-                        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(Color::White)
-                    },
-                ),
-            ]);
-            frame.render_widget(
-                Paragraph::new(label_line),
-                Rect::new(wb_inner.x, wy, wb_inner.width, 1),
-            );
-            wy += 1;
-            // Slider
-            let ratio = ((val - WHITE_BALANCE_RANGE.min as f64)
-                / (WHITE_BALANCE_RANGE.max as f64 - WHITE_BALANCE_RANGE.min as f64))
-                .clamp(0.0, 1.0);
-            let slider_str = build_slider(ratio, wb_inner.width.saturating_sub(2) as usize);
-            let slider_line = Line::from(Span::styled(
-                format!(" {} ", slider_str),
-                if sel {
-                    Style::default().fg(Color::Yellow)
-                } else {
-                    Style::default().fg(Color::DarkGray)
-                },
-            ));
-            frame.render_widget(
-                Paragraph::new(slider_line),
-                Rect::new(wb_inner.x, wy, wb_inner.width, 1),
-            );
-            wy += 1;
+    let mut wy = wb_inner.y;
+    for (label, val, idx) in &wb_items {
+        if wy + 2 > wb_inner.y + wb_inner.height {
+            break;
         }
-        y += wb_height;
-    }
-
-    // ── Noise Reduction (index 6) ──────────────────────────────────────────
-    if remaining!() >= 3 {
-        let sel = focused && cp.selected_param_index == 6;
-        let title = format!("Noise Reduction  {}", p.noise_reduction);
-        let ratio = (p.noise_reduction as f64 / NOISE_REDUCTION_RANGE.max as f64).clamp(0.0, 1.0);
-        render_param_block(frame, Rect::new(x, y, w, 3), &title, ratio, sel);
-        y += 3;
-    }
-
-    // ── Tone Curve (index 7) ───────────────────────────────────────────────
-    let tone_h = tone_curve_block_height();
-    if remaining!() >= tone_h {
-        let selected = focused && cp.selected_param_index == TONE_CURVE_PARAM_INDEX;
-        render_tone_curve_block(
-            frame,
-            Rect::new(x, y, w, tone_h),
-            &p.tone_curve,
-            cp.selected_tone_curve_point_index,
-            selected,
+        let sel = focused && cp.selected_param_index == *idx;
+        let label_line = Line::from(vec![Span::styled(
+            format!(" {} {:5.2} ", label, val),
+            if sel {
+                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::White)
+            },
+        )]);
+        frame.render_widget(
+            Paragraph::new(label_line),
+            Rect::new(wb_inner.x, wy, wb_inner.width, 1),
         );
-        y += tone_h;
-    }
+        wy += 1;
 
-    // ── Saturation Curve (index 8) ────────────────────────────────────────
-    let sat_h = saturation_curve_block_height();
-    if remaining!() >= sat_h {
-        let selected = focused && cp.selected_param_index == SATURATION_CURVE_PARAM_INDEX;
-        render_saturation_curve_block(
-            frame,
-            Rect::new(x, y, w, sat_h),
-            &p.saturation_curve,
-            cp.selected_saturation_curve_point_index,
-            selected,
+        let ratio = ((val - WHITE_BALANCE_RANGE.min as f64)
+            / (WHITE_BALANCE_RANGE.max as f64 - WHITE_BALANCE_RANGE.min as f64))
+            .clamp(0.0, 1.0);
+        let slider_str = build_slider(ratio, wb_inner.width.saturating_sub(2) as usize);
+        let slider_line = Line::from(Span::styled(
+            format!(" {} ", slider_str),
+            if sel {
+                Style::default().fg(Color::Yellow)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            },
+        ));
+        frame.render_widget(
+            Paragraph::new(slider_line),
+            Rect::new(wb_inner.x, wy, wb_inner.width, 1),
         );
+        wy += 1;
     }
 }
 
@@ -488,48 +585,111 @@ fn render_saturation_curve_block(
     }
 }
 
-fn tone_curve_block_area_from_content(content: Rect) -> Option<Rect> {
-    let mut y = content.y;
+fn render_color_cast_curve_block(
+    frame: &mut Frame,
+    area: Rect,
+    curve: &ColorCastCurve,
+    selected_point: usize,
+    selected: bool,
+) {
+    let border_style = if selected {
+        Style::default().fg(Color::Cyan)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
+    let title_style = if selected {
+        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::White)
+    };
+    let state_label = if curve.enabled { "ON" } else { "OFF" };
+    let block = Block::default()
+        .title(Span::styled(
+            format!(" Color Cast Curve [{}] ", state_label),
+            title_style,
+        ))
+        .borders(Borders::ALL)
+        .border_style(border_style);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
 
-    if content.height < 3 {
-        return None;
-    }
-    y += 3;
-
-    if content.height < y.saturating_sub(content.y) + 3 {
-        return None;
-    }
-    y += 3;
-
-    let wb_height = (4_u16 * 2) + 2;
-    if content.height < y.saturating_sub(content.y) + wb_height {
-        return None;
-    }
-    y += wb_height;
-
-    if content.height < y.saturating_sub(content.y) + 3 {
-        return None;
-    }
-    y += 3;
-
-    let tone_h = tone_curve_block_height();
-    if content.height < y.saturating_sub(content.y) + tone_h {
-        return None;
-    }
-
-    Some(Rect::new(content.x, y, content.width, tone_h))
-}
-
-fn saturation_curve_block_area_from_content(content: Rect) -> Option<Rect> {
-    let tone_area = tone_curve_block_area_from_content(content)?;
-    let sat_y = tone_area.y + tone_area.height;
-    let sat_h = saturation_curve_block_height();
-
-    if content.height < sat_y.saturating_sub(content.y) + sat_h {
-        return None;
+    if inner.height < 3 || inner.width < 5 {
+        return;
     }
 
-    Some(Rect::new(content.x, sat_y, content.width, sat_h))
+    let mut wy = inner.y;
+    for idx in 0..TONE_CURVE_POINT_COUNT {
+        if wy + 3 > inner.y + inner.height {
+            break;
+        }
+        let x_label = ColorCastCurve::FIXED_X[idx];
+        let h_val = curve.hue_degrees[idx].clamp(0.0, 360.0);
+        let a_val = curve.amount[idx].clamp(-1.0, 1.0);
+        let sel = idx == selected_point;
+        let preview_color = color_cast_preview_color(h_val, a_val);
+
+        let label_line = Line::from(vec![
+            Span::styled(
+                format!(" P{} x={:.2} h={:>6.1} a={:+.2} ", idx + 1, x_label, h_val, a_val),
+                if sel {
+                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::White)
+                },
+            ),
+            Span::styled("■", Style::default().fg(preview_color)),
+            Span::raw(" "),
+            Span::styled(
+                if idx == 0 { "  (↑↓:point ←→:amount [ ]:hue)" } else { "" },
+                Style::default().fg(Color::DarkGray),
+            ),
+        ]);
+        frame.render_widget(
+            Paragraph::new(label_line),
+            Rect::new(inner.x, wy, inner.width, 1),
+        );
+        wy += 1;
+
+        let hue_slider = build_slider(
+            (h_val as f64 / 360.0).clamp(0.0, 1.0),
+            inner.width.saturating_sub(2) as usize,
+        );
+        let hue_line = Line::from(Span::styled(
+            format!(" H {} ", hue_slider),
+            if sel {
+                Style::default().fg(Color::LightBlue)
+            } else if selected {
+                Style::default().fg(Color::White)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            },
+        ));
+        frame.render_widget(
+            Paragraph::new(hue_line),
+            Rect::new(inner.x, wy, inner.width, 1),
+        );
+        wy += 1;
+
+        let amount_slider = build_slider(
+            ((a_val as f64 + 1.0) / 2.0).clamp(0.0, 1.0),
+            inner.width.saturating_sub(2) as usize,
+        );
+        let amount_line = Line::from(Span::styled(
+            format!(" A {} ", amount_slider),
+            if sel {
+                Style::default().fg(Color::Yellow)
+            } else if selected {
+                Style::default().fg(Color::White)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            },
+        ));
+        frame.render_widget(
+            Paragraph::new(amount_line),
+            Rect::new(inner.x, wy, inner.width, 1),
+        );
+        wy += 1;
+    }
 }
 
 /// Build a fixed-width slider string like `████░░░░` based on 0.0-1.0 ratio.
@@ -540,6 +700,53 @@ fn build_slider(ratio: f64, width: usize) -> String {
     let filled = (ratio * width as f64).round() as usize;
     let empty = width.saturating_sub(filled);
     format!("{}{}", "█".repeat(filled), "░".repeat(empty))
+}
+
+fn color_cast_preview_color(hue_degrees: f32, amount: f32) -> Color {
+    let effective_hue = if amount >= 0.0 {
+        normalize_preview_hue(hue_degrees)
+    } else {
+        normalize_preview_hue(hue_degrees + 180.0)
+    };
+    let saturation = amount.abs().clamp(0.0, 1.0);
+    let (r, g, b) = hsl_degrees_to_rgb(effective_hue, saturation, 0.5);
+    Color::Rgb(r, g, b)
+}
+
+fn normalize_preview_hue(hue_degrees: f32) -> f32 {
+    hue_degrees.rem_euclid(360.0)
+}
+
+fn hsl_degrees_to_rgb(hue_degrees: f32, saturation: f32, lightness: f32) -> (u8, u8, u8) {
+    let h = normalize_preview_hue(hue_degrees) / 360.0;
+    let s = saturation.clamp(0.0, 1.0);
+    let l = lightness.clamp(0.0, 1.0);
+
+    let (r, g, b) = if s < f32::EPSILON {
+        (l, l, l)
+    } else {
+        let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+        let h_prime = h * 6.0;
+        let x = c * (1.0 - ((h_prime % 2.0) - 1.0).abs());
+        let m = l - c / 2.0;
+
+        let (r1, g1, b1) = match h_prime.floor() as i32 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+
+        (r1 + m, g1 + m, b1 + m)
+    };
+
+    (
+        (r * 255.0).round().clamp(0.0, 255.0) as u8,
+        (g * 255.0).round().clamp(0.0, 255.0) as u8,
+        (b * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
 }
 
 // ── YAML tab ─────────────────────────────────────────────────────────────────
@@ -632,42 +839,112 @@ fn handle_params_event(
                 // Navigate items
                 KeyCode::Up | KeyCode::Char('k') => {
                     if state.control_panel_state.selected_param_index == TONE_CURVE_PARAM_INDEX {
+                        let mut moved_block = false;
                         let cp = &mut state.control_panel_state;
                         if cp.selected_tone_curve_point_index > 0 {
                             cp.selected_tone_curve_point_index -= 1;
+                        } else if cp.selected_param_index > 0 {
+                            cp.selected_param_index -= 1;
+                            moved_block = true;
+                        }
+                        if moved_block {
+                            ensure_selected_param_visible(state);
                         }
                         return None;
                     }
                     if state.control_panel_state.selected_param_index == SATURATION_CURVE_PARAM_INDEX {
+                        let mut moved_block = false;
                         let cp = &mut state.control_panel_state;
                         if cp.selected_saturation_curve_point_index > 0 {
                             cp.selected_saturation_curve_point_index -= 1;
+                        } else if cp.selected_param_index > 0 {
+                            cp.selected_param_index -= 1;
+                            moved_block = true;
+                        }
+                        if moved_block {
+                            ensure_selected_param_visible(state);
+                        }
+                        return None;
+                    }
+                    if state.control_panel_state.selected_param_index == COLOR_CAST_CURVE_PARAM_INDEX {
+                        let mut moved_block = false;
+                        let cp = &mut state.control_panel_state;
+                        if cp.selected_color_cast_curve_point_index > 0 {
+                            cp.selected_color_cast_curve_point_index -= 1;
+                        } else if cp.selected_param_index > 0 {
+                            cp.selected_param_index -= 1;
+                            moved_block = true;
+                        }
+                        if moved_block {
+                            ensure_selected_param_visible(state);
                         }
                         return None;
                     }
                     if state.control_panel_state.selected_param_index > 0 {
                         state.control_panel_state.selected_param_index -= 1;
+                        ensure_selected_param_visible(state);
                     }
                     None
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
                     if state.control_panel_state.selected_param_index == TONE_CURVE_PARAM_INDEX {
+                        let mut moved_block = false;
                         let cp = &mut state.control_panel_state;
                         if cp.selected_tone_curve_point_index + 1 < TONE_CURVE_POINT_COUNT {
                             cp.selected_tone_curve_point_index += 1;
+                        } else if cp.selected_param_index + 1 < PARAM_COUNT {
+                            cp.selected_param_index += 1;
+                            moved_block = true;
+                        }
+                        if moved_block {
+                            ensure_selected_param_visible(state);
                         }
                         return None;
                     }
                     if state.control_panel_state.selected_param_index == SATURATION_CURVE_PARAM_INDEX {
+                        let mut moved_block = false;
                         let cp = &mut state.control_panel_state;
                         if cp.selected_saturation_curve_point_index + 1 < TONE_CURVE_POINT_COUNT {
                             cp.selected_saturation_curve_point_index += 1;
+                        } else if cp.selected_param_index + 1 < PARAM_COUNT {
+                            cp.selected_param_index += 1;
+                            moved_block = true;
+                        }
+                        if moved_block {
+                            ensure_selected_param_visible(state);
+                        }
+                        return None;
+                    }
+                    if state.control_panel_state.selected_param_index == COLOR_CAST_CURVE_PARAM_INDEX {
+                        let mut moved_block = false;
+                        let cp = &mut state.control_panel_state;
+                        if cp.selected_color_cast_curve_point_index + 1 < TONE_CURVE_POINT_COUNT {
+                            cp.selected_color_cast_curve_point_index += 1;
+                        } else if cp.selected_param_index + 1 < PARAM_COUNT {
+                            cp.selected_param_index += 1;
+                            moved_block = true;
+                        }
+                        if moved_block {
+                            ensure_selected_param_visible(state);
                         }
                         return None;
                     }
                     if state.control_panel_state.selected_param_index < PARAM_COUNT - 1 {
                         state.control_panel_state.selected_param_index += 1;
+                        ensure_selected_param_visible(state);
                     }
+                    None
+                }
+
+                KeyCode::PageDown => {
+                    let cp = &mut state.control_panel_state;
+                    cp.params_scroll_index =
+                        (cp.params_scroll_index + 1).min(max_params_scroll_index());
+                    None
+                }
+                KeyCode::PageUp => {
+                    let cp = &mut state.control_panel_state;
+                    cp.params_scroll_index = cp.params_scroll_index.saturating_sub(1);
                     None
                 }
 
@@ -678,6 +955,7 @@ fn handle_params_event(
                         state.control_panel_state.selected_param_index,
                         state.control_panel_state.selected_tone_curve_point_index,
                         state.control_panel_state.selected_saturation_curve_point_index,
+                        state.control_panel_state.selected_color_cast_curve_point_index,
                         if shift { StepSize::Large } else { StepSize::Small },
                         Direction::Up,
                     );
@@ -694,6 +972,7 @@ fn handle_params_event(
                         state.control_panel_state.selected_param_index,
                         state.control_panel_state.selected_tone_curve_point_index,
                         state.control_panel_state.selected_saturation_curve_point_index,
+                        state.control_panel_state.selected_color_cast_curve_point_index,
                         if shift { StepSize::Large } else { StepSize::Small },
                         Direction::Down,
                     );
@@ -712,15 +991,78 @@ fn handle_params_event(
                         state.control_panel_state.selected_param_index,
                         state.control_panel_state.selected_tone_curve_point_index,
                         state.control_panel_state.selected_saturation_curve_point_index,
+                        state.control_panel_state.selected_color_cast_curve_point_index,
                     );
                     state.control_panel_state.sync_yaml_from_params(&state.params);
                     Some(ControlPanelAction::RequestDevelop(state.params.clone()))
+                }
+
+                KeyCode::Char(']') => {
+                    if state.control_panel_state.selected_param_index != COLOR_CAST_CURVE_PARAM_INDEX {
+                        return None;
+                    }
+                    let point_idx = state
+                        .control_panel_state
+                        .selected_color_cast_curve_point_index
+                        .min(TONE_CURVE_POINT_COUNT - 1);
+                    let delta = if shift {
+                        COLOR_CAST_CURVE_HUE_RANGE.large_step
+                    } else {
+                        COLOR_CAST_CURVE_HUE_RANGE.step
+                    };
+                    let old = state.params.color_cast_curve.hue_degrees[point_idx];
+                    let v = (old + delta)
+                        .clamp(COLOR_CAST_CURVE_HUE_RANGE.min, COLOR_CAST_CURVE_HUE_RANGE.max);
+                    state.params.color_cast_curve.hue_degrees[point_idx] = v;
+                    state.params.color_cast_curve.enabled = true;
+                    if (v - old).abs() > f32::EPSILON {
+                        state.control_panel_state.sync_yaml_from_params(&state.params);
+                        return Some(ControlPanelAction::RequestDevelop(state.params.clone()));
+                    }
+                    None
+                }
+
+                KeyCode::Char('[') => {
+                    if state.control_panel_state.selected_param_index != COLOR_CAST_CURVE_PARAM_INDEX {
+                        return None;
+                    }
+                    let point_idx = state
+                        .control_panel_state
+                        .selected_color_cast_curve_point_index
+                        .min(TONE_CURVE_POINT_COUNT - 1);
+                    let delta = if shift {
+                        COLOR_CAST_CURVE_HUE_RANGE.large_step
+                    } else {
+                        COLOR_CAST_CURVE_HUE_RANGE.step
+                    };
+                    let old = state.params.color_cast_curve.hue_degrees[point_idx];
+                    let v = (old - delta)
+                        .clamp(COLOR_CAST_CURVE_HUE_RANGE.min, COLOR_CAST_CURVE_HUE_RANGE.max);
+                    state.params.color_cast_curve.hue_degrees[point_idx] = v;
+                    state.params.color_cast_curve.enabled = true;
+                    if (v - old).abs() > f32::EPSILON {
+                        state.control_panel_state.sync_yaml_from_params(&state.params);
+                        return Some(ControlPanelAction::RequestDevelop(state.params.clone()));
+                    }
+                    None
                 }
 
                 _ => None,
             }
         }
         Event::Mouse(mouse) => {
+            if matches!(mouse.kind, MouseEventKind::ScrollDown) {
+                let cp = &mut state.control_panel_state;
+                cp.params_scroll_index =
+                    (cp.params_scroll_index + 1).min(max_params_scroll_index());
+                return None;
+            }
+            if matches!(mouse.kind, MouseEventKind::ScrollUp) {
+                let cp = &mut state.control_panel_state;
+                cp.params_scroll_index = cp.params_scroll_index.saturating_sub(1);
+                return None;
+            }
+
             if !matches!(
                 mouse.kind,
                 MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left)
@@ -752,6 +1094,27 @@ fn handle_params_event(
                 return None;
             }
 
+            if let Some((point_idx, component, ratio)) =
+                color_cast_curve_hit_test(state, mouse.column, mouse.row)
+            {
+                state.control_panel_state.selected_param_index = COLOR_CAST_CURVE_PARAM_INDEX;
+                state.control_panel_state.selected_color_cast_curve_point_index = point_idx;
+                let changed = match component {
+                    ColorCastComponent::Hue => {
+                        set_color_cast_curve_hue_from_ratio(&mut state.params, point_idx, ratio)
+                    }
+                    ColorCastComponent::Amount => {
+                        set_color_cast_curve_amount_from_ratio(&mut state.params, point_idx, ratio)
+                    }
+                };
+                if changed {
+                    state.params.color_cast_curve.enabled = true;
+                    state.control_panel_state.sync_yaml_from_params(&state.params);
+                    return Some(ControlPanelAction::RequestDevelop(state.params.clone()));
+                }
+                return None;
+            }
+
             let Some((idx, ratio)) = slider_hit_test(state, mouse.column, mouse.row) else {
                 return None;
             };
@@ -769,32 +1132,33 @@ fn handle_params_event(
     }
 }
 
+fn ensure_selected_param_visible(state: &mut AppState) {
+    let selected_kind = param_index_to_block_kind(state.control_panel_state.selected_param_index);
+    let selected_scroll = block_kind_to_scroll_index(selected_kind);
+    let cp = &mut state.control_panel_state;
+
+    if selected_scroll < cp.params_scroll_index {
+        cp.params_scroll_index = selected_scroll;
+        return;
+    }
+
+    let Some(content) = state
+        .ui_state
+        .control_panel_area
+        .and_then(params_content_area_from_panel)
+    else {
+        return;
+    };
+
+    let visible = layout_visible_param_blocks(content, cp.params_scroll_index);
+    if visible.iter().all(|(kind, _)| *kind != selected_kind) {
+        cp.params_scroll_index = selected_scroll.min(max_params_scroll_index());
+    }
+}
+
 fn slider_hit_test(state: &AppState, column: u16, row: u16) -> Option<(usize, f64)> {
-    let area = state.ui_state.control_panel_area?;
-    if area.width < 3 || area.height < 3 {
-        return None;
-    }
-
-    let outer_inner = Rect::new(
-        area.x + 1,
-        area.y + 1,
-        area.width.saturating_sub(2),
-        area.height.saturating_sub(2),
-    );
-    if outer_inner.height < 2 {
-        return None;
-    }
-
-    // Skip tab header line.
-    let content = Rect::new(
-        outer_inner.x,
-        outer_inner.y + 1,
-        outer_inner.width,
-        outer_inner.height.saturating_sub(1),
-    );
-    if content.width < 3 || content.height == 0 {
-        return None;
-    }
+    let panel_area = state.ui_state.control_panel_area?;
+    let content = params_content_area_from_panel(panel_area)?;
 
     if column < content.x
         || column >= content.x + content.width
@@ -804,44 +1168,39 @@ fn slider_hit_test(state: &AppState, column: u16, row: u16) -> Option<(usize, f6
         return None;
     }
 
-    let mut y = content.y;
-
-    // Exposure slider row is block inner row (block y + 1).
-    if content.height >= 3 {
-        if row == y + 1 {
-            let ratio = ratio_from_column(column, content.x + 1, content.width.saturating_sub(2));
-            return Some((0, ratio));
-        }
-        y += 3;
-    }
-
-    if content.height >= y.saturating_sub(content.y) + 3 {
-        if row == y + 1 {
-            let ratio = ratio_from_column(column, content.x + 1, content.width.saturating_sub(2));
-            return Some((1, ratio));
-        }
-        y += 3;
-    }
-
-    // White balance block height matches render path.
-    let wb_height = (4_u16 * 2) + 2;
-    if content.height >= y.saturating_sub(content.y) + wb_height {
-        let wb_inner_x = content.x + 1;
-        let wb_inner_width = content.width.saturating_sub(2);
-        for ch in 0..4_u16 {
-            let slider_row = y + 1 + ch * 2 + 1;
-            if row == slider_row {
-                let ratio = ratio_from_column(column, wb_inner_x, wb_inner_width);
-                return Some(((2 + ch) as usize, ratio));
+    let blocks = layout_visible_param_blocks(content, state.control_panel_state.params_scroll_index);
+    for (kind, block) in blocks {
+        match kind {
+            ParamBlockKind::Exposure => {
+                if row == block.y + 1 {
+                    let ratio = ratio_from_column(column, block.x + 1, block.width.saturating_sub(2));
+                    return Some((0, ratio));
+                }
             }
-        }
-        y += wb_height;
-    }
-
-    if content.height >= y.saturating_sub(content.y) + 3 {
-        if row == y + 1 {
-            let ratio = ratio_from_column(column, content.x + 1, content.width.saturating_sub(2));
-            return Some((6, ratio));
+            ParamBlockKind::HighlightRecovery => {
+                if row == block.y + 1 {
+                    let ratio = ratio_from_column(column, block.x + 1, block.width.saturating_sub(2));
+                    return Some((1, ratio));
+                }
+            }
+            ParamBlockKind::WhiteBalance => {
+                let wb_inner_x = block.x + 1;
+                let wb_inner_width = block.width.saturating_sub(2);
+                for ch in 0..4_u16 {
+                    let slider_row = block.y + 1 + ch * 2 + 1;
+                    if row == slider_row {
+                        let ratio = ratio_from_column(column, wb_inner_x, wb_inner_width);
+                        return Some(((2 + ch) as usize, ratio));
+                    }
+                }
+            }
+            ParamBlockKind::NoiseReduction => {
+                if row == block.y + 1 {
+                    let ratio = ratio_from_column(column, block.x + 1, block.width.saturating_sub(2));
+                    return Some((6, ratio));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -849,32 +1208,15 @@ fn slider_hit_test(state: &AppState, column: u16, row: u16) -> Option<(usize, f6
 }
 
 fn tone_curve_hit_test(state: &AppState, column: u16, row: u16) -> Option<(usize, f64)> {
-    let area = state.ui_state.control_panel_area?;
-    if area.width < 3 || area.height < 3 {
-        return None;
-    }
-
-    let outer_inner = Rect::new(
-        area.x + 1,
-        area.y + 1,
-        area.width.saturating_sub(2),
-        area.height.saturating_sub(2),
-    );
-    if outer_inner.height < 2 {
-        return None;
-    }
-
-    let content = Rect::new(
-        outer_inner.x,
-        outer_inner.y + 1,
-        outer_inner.width,
-        outer_inner.height.saturating_sub(1),
-    );
+    let panel_area = state.ui_state.control_panel_area?;
+    let content = params_content_area_from_panel(panel_area)?;
     if content.width < 8 || content.height == 0 {
         return None;
     }
 
-    let tone_area = tone_curve_block_area_from_content(content)?;
+    let tone_area = layout_visible_param_blocks(content, state.control_panel_state.params_scroll_index)
+        .into_iter()
+        .find_map(|(kind, rect)| (kind == ParamBlockKind::ToneCurve).then_some(rect))?;
     if row < tone_area.y || row >= tone_area.y + tone_area.height || column < tone_area.x || column >= tone_area.x + tone_area.width {
         return None;
     }
@@ -899,32 +1241,15 @@ fn tone_curve_hit_test(state: &AppState, column: u16, row: u16) -> Option<(usize
 }
 
 fn saturation_curve_hit_test(state: &AppState, column: u16, row: u16) -> Option<(usize, f64)> {
-    let area = state.ui_state.control_panel_area?;
-    if area.width < 3 || area.height < 3 {
-        return None;
-    }
-
-    let outer_inner = Rect::new(
-        area.x + 1,
-        area.y + 1,
-        area.width.saturating_sub(2),
-        area.height.saturating_sub(2),
-    );
-    if outer_inner.height < 2 {
-        return None;
-    }
-
-    let content = Rect::new(
-        outer_inner.x,
-        outer_inner.y + 1,
-        outer_inner.width,
-        outer_inner.height.saturating_sub(1),
-    );
+    let panel_area = state.ui_state.control_panel_area?;
+    let content = params_content_area_from_panel(panel_area)?;
     if content.width < 8 || content.height == 0 {
         return None;
     }
 
-    let sat_area = saturation_curve_block_area_from_content(content)?;
+    let sat_area = layout_visible_param_blocks(content, state.control_panel_state.params_scroll_index)
+        .into_iter()
+        .find_map(|(kind, rect)| (kind == ParamBlockKind::SaturationCurve).then_some(rect))?;
     if row < sat_area.y || row >= sat_area.y + sat_area.height || column < sat_area.x || column >= sat_area.x + sat_area.width {
         return None;
     }
@@ -941,6 +1266,56 @@ fn saturation_curve_hit_test(state: &AppState, column: u16, row: u16) -> Option<
         if row == slider_row {
             let ratio = ratio_from_column(column, inner_x, inner_w);
             return Some((idx, ratio));
+        }
+    }
+
+    None
+}
+
+enum ColorCastComponent {
+    Hue,
+    Amount,
+}
+
+fn color_cast_curve_hit_test(
+    state: &AppState,
+    column: u16,
+    row: u16,
+) -> Option<(usize, ColorCastComponent, f64)> {
+    let panel_area = state.ui_state.control_panel_area?;
+    let content = params_content_area_from_panel(panel_area)?;
+    if content.width < 8 || content.height == 0 {
+        return None;
+    }
+
+    let cc_area = layout_visible_param_blocks(content, state.control_panel_state.params_scroll_index)
+        .into_iter()
+        .find_map(|(kind, rect)| (kind == ParamBlockKind::ColorCastCurve).then_some(rect))?;
+    if row < cc_area.y
+        || row >= cc_area.y + cc_area.height
+        || column < cc_area.x
+        || column >= cc_area.x + cc_area.width
+    {
+        return None;
+    }
+
+    let inner_x = cc_area.x + 1;
+    let inner_w = cc_area.width.saturating_sub(2);
+    if inner_w < 10 {
+        return None;
+    }
+
+    let inner_y = cc_area.y + 1;
+    for idx in 0..TONE_CURVE_POINT_COUNT {
+        let hue_row = inner_y + (idx as u16) * 3 + 1;
+        let amount_row = inner_y + (idx as u16) * 3 + 2;
+        if row == hue_row {
+            let ratio = ratio_from_column(column, inner_x, inner_w);
+            return Some((idx, ColorCastComponent::Hue, ratio));
+        }
+        if row == amount_row {
+            let ratio = ratio_from_column(column, inner_x, inner_w);
+            return Some((idx, ColorCastComponent::Amount, ratio));
         }
     }
 
@@ -1003,6 +1378,9 @@ fn set_param_from_ratio(params: &mut DevelopParams, idx: usize, ratio: f64) -> b
         SATURATION_CURVE_PARAM_INDEX => {
             set_saturation_curve_point_from_ratio(params, 2, r)
         }
+        COLOR_CAST_CURVE_PARAM_INDEX => {
+            set_color_cast_curve_amount_from_ratio(params, 2, r)
+        }
         _ => false,
     }
 }
@@ -1028,6 +1406,43 @@ fn set_saturation_curve_point_from_ratio(params: &mut DevelopParams, point_idx: 
     let quantized = (val / SATURATION_CURVE_RANGE.step).round() * SATURATION_CURVE_RANGE.step;
     params.saturation_curve.points[point_idx] = quantized.clamp(SATURATION_CURVE_RANGE.min, SATURATION_CURVE_RANGE.max);
     (params.saturation_curve.points[point_idx] - old).abs() > f32::EPSILON
+}
+
+fn set_color_cast_curve_hue_from_ratio(
+    params: &mut DevelopParams,
+    point_idx: usize,
+    ratio: f64,
+) -> bool {
+    if point_idx >= TONE_CURVE_POINT_COUNT {
+        return false;
+    }
+    let old = params.color_cast_curve.hue_degrees[point_idx];
+    let r = ratio.clamp(0.0, 1.0) as f32;
+    let val = COLOR_CAST_CURVE_HUE_RANGE.min
+        + r * (COLOR_CAST_CURVE_HUE_RANGE.max - COLOR_CAST_CURVE_HUE_RANGE.min);
+    let quantized = (val / COLOR_CAST_CURVE_HUE_RANGE.step).round() * COLOR_CAST_CURVE_HUE_RANGE.step;
+    params.color_cast_curve.hue_degrees[point_idx] =
+        quantized.clamp(COLOR_CAST_CURVE_HUE_RANGE.min, COLOR_CAST_CURVE_HUE_RANGE.max);
+    (params.color_cast_curve.hue_degrees[point_idx] - old).abs() > f32::EPSILON
+}
+
+fn set_color_cast_curve_amount_from_ratio(
+    params: &mut DevelopParams,
+    point_idx: usize,
+    ratio: f64,
+) -> bool {
+    if point_idx >= TONE_CURVE_POINT_COUNT {
+        return false;
+    }
+    let old = params.color_cast_curve.amount[point_idx];
+    let r = ratio.clamp(0.0, 1.0) as f32;
+    let val = COLOR_CAST_CURVE_AMOUNT_RANGE.min
+        + r * (COLOR_CAST_CURVE_AMOUNT_RANGE.max - COLOR_CAST_CURVE_AMOUNT_RANGE.min);
+    let quantized =
+        (val / COLOR_CAST_CURVE_AMOUNT_RANGE.step).round() * COLOR_CAST_CURVE_AMOUNT_RANGE.step;
+    params.color_cast_curve.amount[point_idx] =
+        quantized.clamp(COLOR_CAST_CURVE_AMOUNT_RANGE.min, COLOR_CAST_CURVE_AMOUNT_RANGE.max);
+    (params.color_cast_curve.amount[point_idx] - old).abs() > f32::EPSILON
 }
 
 fn handle_yaml_event(
@@ -1190,6 +1605,7 @@ fn adjust_param(
     idx: usize,
     tone_curve_point_idx: usize,
     saturation_curve_point_idx: usize,
+    color_cast_curve_point_idx: usize,
     step: StepSize,
     dir: Direction,
 ) -> bool {
@@ -1246,6 +1662,22 @@ fn adjust_param(
             params.saturation_curve.enabled = true;
             (params.saturation_curve.points[point_idx] - old).abs() > f32::EPSILON
         }
+        COLOR_CAST_CURVE_PARAM_INDEX => {
+            let point_idx = color_cast_curve_point_idx.min(TONE_CURVE_POINT_COUNT - 1);
+            let delta = match step {
+                StepSize::Small => COLOR_CAST_CURVE_AMOUNT_RANGE.step as f64,
+                StepSize::Large => COLOR_CAST_CURVE_AMOUNT_RANGE.large_step as f64,
+            };
+            let old = params.color_cast_curve.amount[point_idx];
+            let v = (old as f64 + sign * delta)
+                .clamp(
+                    COLOR_CAST_CURVE_AMOUNT_RANGE.min as f64,
+                    COLOR_CAST_CURVE_AMOUNT_RANGE.max as f64,
+                ) as f32;
+            params.color_cast_curve.amount[point_idx] = v;
+            params.color_cast_curve.enabled = true;
+            (params.color_cast_curve.amount[point_idx] - old).abs() > f32::EPSILON
+        }
         _ => false,
     }
 }
@@ -1255,6 +1687,7 @@ fn reset_param(
     idx: usize,
     _tone_curve_point_idx: usize,
     _saturation_curve_point_idx: usize,
+    _color_cast_curve_point_idx: usize,
 ) {
     match idx {
         0 => params.exposure = EXPOSURE_RANGE.default,
@@ -1265,6 +1698,7 @@ fn reset_param(
         6 => params.noise_reduction = NOISE_REDUCTION_RANGE.default,
         TONE_CURVE_PARAM_INDEX => params.tone_curve = ToneCurve::linear(),
         SATURATION_CURVE_PARAM_INDEX => params.saturation_curve = SaturationCurve::neutral(),
+        COLOR_CAST_CURVE_PARAM_INDEX => params.color_cast_curve = ColorCastCurve::neutral(),
         _ => {}
     }
 }
@@ -1332,15 +1766,15 @@ mod tests {
         handle_event(&mut state, &key_event(KeyCode::Up));
         assert_eq!(state.control_panel_state.selected_param_index, 0);
 
-        // Down to last item
-        for _ in 0..7 {
+        // Down to last item (curve controls consume extra Down presses for point navigation)
+        for _ in 0..13 {
             handle_event(&mut state, &key_event(KeyCode::Down));
         }
-        assert_eq!(state.control_panel_state.selected_param_index, 7);
+        assert_eq!(state.control_panel_state.selected_param_index, 9);
 
         // Down at last stays at last
         handle_event(&mut state, &key_event(KeyCode::Down));
-        assert_eq!(state.control_panel_state.selected_param_index, 7);
+        assert_eq!(state.control_panel_state.selected_param_index, 9);
     }
 
     #[test]
@@ -1477,5 +1911,55 @@ mod tests {
         assert!(matches!(action, Some(ControlPanelAction::RequestDevelop(_))));
         assert_eq!(state.control_panel_state.selected_param_index, TONE_CURVE_PARAM_INDEX);
         assert!(state.params.tone_curve.enabled);
+    }
+
+    #[test]
+    fn color_cast_curve_right_adjusts_selected_point_amount() {
+        let mut state = make_state();
+        state.ui_state.focus = PaneFocus::ControlPanel;
+        state.ui_state.control_tab = ControlTab::Params;
+        state.control_panel_state.selected_param_index = COLOR_CAST_CURVE_PARAM_INDEX;
+        state.control_panel_state.selected_color_cast_curve_point_index = 2;
+        state.params.color_cast_curve.enabled = true;
+
+        let before = state.params.color_cast_curve.amount[2];
+        let action = handle_event(&mut state, &key_event(KeyCode::Right));
+        assert!(matches!(action, Some(ControlPanelAction::RequestDevelop(_))));
+        assert!(state.params.color_cast_curve.amount[2] > before);
+    }
+
+    #[test]
+    fn mouse_click_on_color_cast_curve_updates_amount_and_selects_control() {
+        let mut state = make_state();
+        state.ui_state.focus = PaneFocus::ControlPanel;
+        state.ui_state.control_tab = ControlTab::Params;
+        state.ui_state.control_panel_area = Some(Rect::new(10, 2, 30, 70));
+
+        // Click in color-cast P1 amount slider row and mid x.
+        let cc_amount_row = 2 + 1 + 1 + 3 + 3 + 10 + 3 + 12 + 12 + 3;
+        let cc_col = 10 + 1 + 14;
+        let action = handle_event(&mut state, &mouse_left_down(cc_col, cc_amount_row));
+
+        assert!(matches!(action, Some(ControlPanelAction::RequestDevelop(_))));
+        assert_eq!(state.control_panel_state.selected_param_index, COLOR_CAST_CURVE_PARAM_INDEX);
+        assert!(state.params.color_cast_curve.enabled);
+    }
+
+    #[test]
+    fn color_cast_preview_color_uses_target_hue_for_positive_amount() {
+        let color = color_cast_preview_color(30.0, 1.0);
+        assert_eq!(color, Color::Rgb(255, 128, 0));
+    }
+
+    #[test]
+    fn color_cast_preview_color_uses_complementary_hue_for_negative_amount() {
+        let color = color_cast_preview_color(30.0, -1.0);
+        assert_eq!(color, Color::Rgb(0, 128, 255));
+    }
+
+    #[test]
+    fn color_cast_preview_color_is_gray_when_amount_is_zero() {
+        let color = color_cast_preview_color(190.0, 0.0);
+        assert_eq!(color, Color::Rgb(128, 128, 128));
     }
 }

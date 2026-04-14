@@ -1,4 +1,7 @@
-use crate::develop::params::{DevelopParams, ToneCurve, SaturationCurve, WhiteBalance, EXPOSURE_RANGE, NOISE_REDUCTION_RANGE};
+use crate::develop::params::{
+    ColorCastCurve, DevelopParams, EXPOSURE_RANGE, NOISE_REDUCTION_RANGE, SaturationCurve,
+    ToneCurve, WhiteBalance,
+};
 use crate::develop::save;
 use crate::ui::{
     info_bar::ExifInfo,
@@ -101,6 +104,7 @@ pub struct DecodeResult {
     pub noise_reduction: u32,
     pub tone_curve: ToneCurve,
     pub saturation_curve: SaturationCurve,
+    pub color_cast_curve: ColorCastCurve,
 }
 
 struct LibRawHandle {
@@ -161,12 +165,13 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
     if let Some(saved) = &saved_params {
         apply_tone_curve_postprocess(&mut image, &saved.tone_curve);
         apply_saturation_curve_postprocess(&mut image, &saved.saturation_curve);
+        apply_color_cast_curve_postprocess(&mut image, &saved.color_cast_curve);
     }
 
     let exif = extract_exif(handle.as_ptr());
     let (exposure, highlight_recovery, white_balance, noise_reduction) =
         extract_auto_adjust(handle.as_ptr());
-    let (exposure, highlight_recovery, white_balance, noise_reduction, tone_curve, saturation_curve) =
+    let (exposure, highlight_recovery, white_balance, noise_reduction, tone_curve, saturation_curve, color_cast_curve) =
         if let Some(saved) = saved_params {
             (
                 saved.exposure,
@@ -175,9 +180,18 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
                 saved.noise_reduction,
                 saved.tone_curve,
                 saved.saturation_curve,
+                saved.color_cast_curve,
             )
         } else {
-            (exposure, highlight_recovery, white_balance, noise_reduction, ToneCurve::default(), SaturationCurve::default())
+            (
+                exposure,
+                highlight_recovery,
+                white_balance,
+                noise_reduction,
+                ToneCurve::default(),
+                SaturationCurve::default(),
+                ColorCastCurve::default(),
+            )
         };
     let metadata = extract_metadata(path).unwrap_or_default();
 
@@ -191,6 +205,7 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
         noise_reduction,
         tone_curve,
         saturation_curve,
+        color_cast_curve,
     })
 }
 
@@ -223,6 +238,7 @@ pub fn decode_with_params(path: &Path, params: &DevelopParams) -> Result<DecodeR
 
     apply_tone_curve_postprocess(&mut image, &params.tone_curve);
     apply_saturation_curve_postprocess(&mut image, &params.saturation_curve);
+    apply_color_cast_curve_postprocess(&mut image, &params.color_cast_curve);
 
     // exif and metadata are already populated from the initial file-select decode;
     // skip the expensive re-read on every parameter change.
@@ -236,6 +252,7 @@ pub fn decode_with_params(path: &Path, params: &DevelopParams) -> Result<DecodeR
         noise_reduction: params.noise_reduction,
         tone_curve: params.tone_curve.clone(),
         saturation_curve: params.saturation_curve.clone(),
+        color_cast_curve: params.color_cast_curve.clone(),
     })
 }
 
@@ -273,6 +290,7 @@ pub fn decode_with_params_from_bytes(raw_bytes: &[u8], params: &DevelopParams) -
 
     apply_tone_curve_postprocess(&mut image, &params.tone_curve);
     apply_saturation_curve_postprocess(&mut image, &params.saturation_curve);
+    apply_color_cast_curve_postprocess(&mut image, &params.color_cast_curve);
 
     Ok(DecodeResult {
         image,
@@ -284,6 +302,7 @@ pub fn decode_with_params_from_bytes(raw_bytes: &[u8], params: &DevelopParams) -
         noise_reduction: params.noise_reduction,
         tone_curve: params.tone_curve.clone(),
         saturation_curve: params.saturation_curve.clone(),
+        color_cast_curve: params.color_cast_curve.clone(),
     })
 }
 
@@ -332,6 +351,7 @@ pub fn decode_for_export(path: &Path, params: &DevelopParams) -> Result<DecodeRe
 
     apply_tone_curve_postprocess(&mut image, &params.tone_curve);
     apply_saturation_curve_postprocess(&mut image, &params.saturation_curve);
+    apply_color_cast_curve_postprocess(&mut image, &params.color_cast_curve);
 
     let exif = extract_exif(handle.as_ptr());
     let metadata = extract_metadata(path).unwrap_or_default();
@@ -346,6 +366,7 @@ pub fn decode_for_export(path: &Path, params: &DevelopParams) -> Result<DecodeRe
         noise_reduction: params.noise_reduction,
         tone_curve: params.tone_curve.clone(),
         saturation_curve: params.saturation_curve.clone(),
+        color_cast_curve: params.color_cast_curve.clone(),
     })
 }
 
@@ -519,26 +540,28 @@ fn build_tone_curve_lut_u16(curve: &ToneCurve) -> Vec<u16> {
 }
 
 fn interpolate_curve_y(curve: &ToneCurve, x: f32) -> f32 {
+    interpolate_linear_5(ToneCurve::FIXED_X, curve.points, x, 0.0, 1.0)
+}
+
+fn interpolate_linear_5(xs: [f32; 5], ys: [f32; 5], x: f32, y_min: f32, y_max: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
-    let xs = ToneCurve::FIXED_X;
-    let ys = curve.points;
 
     for seg in 0..(xs.len() - 1) {
         let x0 = xs[seg];
         let x1 = xs[seg + 1];
         if x >= x0 && x <= x1 {
-            let y0 = ys[seg].clamp(0.0, 1.0);
-            let y1 = ys[seg + 1].clamp(0.0, 1.0);
+            let y0 = ys[seg].clamp(y_min, y_max);
+            let y1 = ys[seg + 1].clamp(y_min, y_max);
             let t = if (x1 - x0).abs() < f32::EPSILON {
                 0.0
             } else {
                 (x - x0) / (x1 - x0)
             };
-            return (y0 + (y1 - y0) * t).clamp(0.0, 1.0);
+            return (y0 + (y1 - y0) * t).clamp(y_min, y_max);
         }
     }
 
-    ys[ys.len() - 1].clamp(0.0, 1.0)
+    ys[ys.len() - 1].clamp(y_min, y_max)
 }
 
 /// Convert RGB (0-1 range) to HSL (H: 0-1 hue, S: 0-1 saturation, L: 0-1 lightness)
@@ -643,26 +666,111 @@ fn apply_saturation_curve_postprocess(image: &mut DynamicImage, curve: &Saturati
 }
 
 fn interpolate_saturation_curve(curve: &SaturationCurve, x: f32) -> f32 {
+    interpolate_linear_5(SaturationCurve::FIXED_X, curve.points, x, 0.0, 2.0)
+}
+
+fn apply_color_cast_curve_postprocess(image: &mut DynamicImage, curve: &ColorCastCurve) {
+    if !curve.enabled {
+        return;
+    }
+
+    match image {
+        DynamicImage::ImageRgb8(img) => {
+            for px in img.pixels_mut() {
+                let r = px.0[0] as f32 / 255.0;
+                let g = px.0[1] as f32 / 255.0;
+                let b = px.0[2] as f32 / 255.0;
+
+                let (h, s, l) = rgb_to_hsl(r, g, b);
+                let target_hue = interpolate_color_cast_hue(curve, l) / 360.0;
+                let amount = interpolate_color_cast_amount(curve, l);
+                let blend = amount.abs().clamp(0.0, 1.0);
+                if blend < f32::EPSILON {
+                    continue;
+                }
+
+                let target = if amount >= 0.0 {
+                    target_hue
+                } else {
+                    (target_hue + 0.5) % 1.0
+                };
+                let h_adjusted = blend_hue_shortest(h, target, blend);
+
+                let (r_out, g_out, b_out) = hsl_to_rgb(h_adjusted, s, l);
+                px.0[0] = (r_out * 255.0).round().clamp(0.0, 255.0) as u8;
+                px.0[1] = (g_out * 255.0).round().clamp(0.0, 255.0) as u8;
+                px.0[2] = (b_out * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        DynamicImage::ImageRgb16(img) => {
+            for px in img.pixels_mut() {
+                let r = px.0[0] as f32 / 65535.0;
+                let g = px.0[1] as f32 / 65535.0;
+                let b = px.0[2] as f32 / 65535.0;
+
+                let (h, s, l) = rgb_to_hsl(r, g, b);
+                let target_hue = interpolate_color_cast_hue(curve, l) / 360.0;
+                let amount = interpolate_color_cast_amount(curve, l);
+                let blend = amount.abs().clamp(0.0, 1.0);
+                if blend < f32::EPSILON {
+                    continue;
+                }
+
+                let target = if amount >= 0.0 {
+                    target_hue
+                } else {
+                    (target_hue + 0.5) % 1.0
+                };
+                let h_adjusted = blend_hue_shortest(h, target, blend);
+
+                let (r_out, g_out, b_out) = hsl_to_rgb(h_adjusted, s, l);
+                px.0[0] = (r_out * 65535.0).round().clamp(0.0, 65535.0) as u16;
+                px.0[1] = (g_out * 65535.0).round().clamp(0.0, 65535.0) as u16;
+                px.0[2] = (b_out * 65535.0).round().clamp(0.0, 65535.0) as u16;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn interpolate_color_cast_amount(curve: &ColorCastCurve, x: f32) -> f32 {
+    interpolate_linear_5(ColorCastCurve::FIXED_X, curve.amount, x, -1.0, 1.0)
+}
+
+fn interpolate_color_cast_hue(curve: &ColorCastCurve, x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
-    let xs = SaturationCurve::FIXED_X;
-    let ys = curve.points;
+    let xs = ColorCastCurve::FIXED_X;
+    let ys = curve.hue_degrees;
 
     for seg in 0..(xs.len() - 1) {
         let x0 = xs[seg];
         let x1 = xs[seg + 1];
         if x >= x0 && x <= x1 {
-            let y0 = ys[seg].clamp(0.0, 2.0);
-            let y1 = ys[seg + 1].clamp(0.0, 2.0);
+            let y0 = normalize_hue_degrees(ys[seg]);
+            let y1 = normalize_hue_degrees(ys[seg + 1]);
             let t = if (x1 - x0).abs() < f32::EPSILON {
                 0.0
             } else {
                 (x - x0) / (x1 - x0)
             };
-            return (y0 + (y1 - y0) * t).clamp(0.0, 2.0);
+            return normalize_hue_degrees(y0 + shortest_hue_delta_degrees(y0, y1) * t);
         }
     }
 
-    ys[ys.len() - 1].clamp(0.0, 2.0)
+    normalize_hue_degrees(ys[ys.len() - 1])
+}
+
+fn normalize_hue_degrees(h: f32) -> f32 {
+    h.rem_euclid(360.0)
+}
+
+fn shortest_hue_delta_degrees(from: f32, to: f32) -> f32 {
+    (to - from + 540.0).rem_euclid(360.0) - 180.0
+}
+
+fn blend_hue_shortest(from: f32, to: f32, t: f32) -> f32 {
+    let delta = (to - from + 1.5).rem_euclid(1.0) - 0.5;
+    (from + delta * t.clamp(0.0, 1.0)).rem_euclid(1.0)
 }
 
 fn extract_exif(ptr: *mut ffi::libraw_data_t) -> ExifInfo {
@@ -776,7 +884,7 @@ fn format_timestamp(unix_seconds: i64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::develop::params::ToneCurve;
+    use crate::develop::params::{ColorCastCurve, ToneCurve};
     use image::{DynamicImage, ImageBuffer, Rgb};
 
     #[test]
@@ -848,6 +956,7 @@ mod tests {
             noise_reduction: 100,
             tone_curve: Default::default(),
             saturation_curve: Default::default(),
+            color_cast_curve: Default::default(),
         };
         let result = decode_with_params(path, &params).expect("decode");
         // Result should reflect the applied params.
@@ -879,6 +988,7 @@ mod tests {
             noise_reduction: 120,
             tone_curve: Default::default(),
             saturation_curve: Default::default(),
+            color_cast_curve: Default::default(),
         };
 
         crate::develop::save::save_params_to_dng(tmp.path(), &params)
@@ -922,5 +1032,37 @@ mod tests {
         let after = img.to_rgb8().get_pixel(0, 0).0;
 
         assert_ne!(before, after);
+    }
+
+    #[test]
+    fn color_cast_curve_postprocess_positive_amount_blends_toward_target_hue() {
+        let mut img = DynamicImage::ImageRgb8(
+            ImageBuffer::from_pixel(1, 1, Rgb([255_u8, 0_u8, 0_u8]))
+        );
+        let curve = ColorCastCurve {
+            hue_degrees: [180.0, 180.0, 180.0, 180.0, 180.0],
+            amount: [1.0, 1.0, 1.0, 1.0, 1.0],
+            enabled: true,
+        };
+
+        apply_color_cast_curve_postprocess(&mut img, &curve);
+        let px = img.to_rgb8().get_pixel(0, 0).0;
+        assert!(px[1] > 200 && px[2] > 200);
+    }
+
+    #[test]
+    fn color_cast_curve_postprocess_negative_amount_blends_toward_complementary_hue() {
+        let mut img = DynamicImage::ImageRgb8(
+            ImageBuffer::from_pixel(1, 1, Rgb([0_u8, 255_u8, 0_u8]))
+        );
+        let curve = ColorCastCurve {
+            hue_degrees: [180.0, 180.0, 180.0, 180.0, 180.0],
+            amount: [-1.0, -1.0, -1.0, -1.0, -1.0],
+            enabled: true,
+        };
+
+        apply_color_cast_curve_postprocess(&mut img, &curve);
+        let px = img.to_rgb8().get_pixel(0, 0).0;
+        assert!(px[0] > 200 && px[1] < 80 && px[2] < 80);
     }
 }

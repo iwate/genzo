@@ -1048,6 +1048,7 @@ mod tests {
                 noise_reduction: 20,
                 tone_curve: Default::default(),
                 saturation_curve: saturation_curve.clone(),
+                color_cast_curve: Default::default(),
             },
             source: DevelopSource::FileSelect,
         });

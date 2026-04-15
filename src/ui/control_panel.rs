@@ -12,7 +12,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     symbols::border,
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    widgets::{Block, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
 };
 
 // ─── State ──────────────────────────────────────────────────────────────────
@@ -259,7 +259,17 @@ fn render_params_tab(frame: &mut Frame, state: &AppState, area: Rect) {
     let focused = state.ui_state.focus == PaneFocus::ControlPanel
         && state.ui_state.control_tab == ControlTab::Params;
 
-    let blocks = layout_visible_param_blocks(area, cp.params_scroll_index);
+    // Keep one column for the scrollbar so it never overlaps parameter controls.
+    let (content_area, scrollbar_area) = if area.width >= 2 {
+        (
+            Rect::new(area.x, area.y, area.width - 1, area.height),
+            Some(Rect::new(area.x + area.width - 1, area.y, 1, area.height)),
+        )
+    } else {
+        (area, None)
+    };
+
+    let blocks = layout_visible_param_blocks(content_area, cp.params_scroll_index);
     for (kind, rect) in blocks {
         match kind {
             ParamBlockKind::Exposure => {
@@ -318,6 +328,28 @@ fn render_params_tab(frame: &mut Frame, state: &AppState, area: Rect) {
                 );
             }
         }
+    }
+
+    // ── Scrollbar ───────────────────────────────────────────────────────────
+    if let Some(scrollbar_area) = scrollbar_area {
+        let total_height: usize = block_specs().iter().map(|(_, h)| *h as usize).sum();
+        let scroll_pos: usize = block_specs()
+            .iter()
+            .take(cp.params_scroll_index)
+            .map(|(_, h)| *h as usize)
+            .sum();
+        let mut scrollbar_state = ScrollbarState::new(total_height)
+            .position(scroll_pos)
+            .viewport_content_length(content_area.height as usize);
+        frame.render_stateful_widget(
+            Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .begin_symbol(None)
+                .end_symbol(None)
+                .track_style(Style::default().fg(Color::DarkGray))
+                .thumb_style(Style::default().fg(Color::Cyan)),
+            scrollbar_area,
+            &mut scrollbar_state,
+        );
     }
 }
 
@@ -759,8 +791,8 @@ fn render_yaml_tab(frame: &mut Frame, state: &AppState, area: Rect) {
 
     // If there's an error, show it at the bottom.
     let (text_area, err_area) = if cp.last_yaml_error.is_some() && area.height > 2 {
-        let ea = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
         let ta = Rect::new(area.x, area.y, area.width, area.height - 1);
+        let ea = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
         (ta, Some(ea))
     } else {
         (area, None)

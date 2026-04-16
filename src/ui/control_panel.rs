@@ -496,7 +496,7 @@ fn render_tone_curve_block(
         }
         let x_label = ToneCurve::FIXED_X[idx];
         let y_val = curve.points[idx].clamp(0.0, 1.0);
-        let sel = idx == selected_point;
+        let sel = selected && idx == selected_point;
 
         let label_line = Line::from(vec![
             Span::styled(
@@ -576,7 +576,7 @@ fn render_saturation_curve_block(
         }
         let x_label = SaturationCurve::FIXED_X[idx];
         let y_val = curve.points[idx].clamp(0.0, 2.0);
-        let sel = idx == selected_point;
+        let sel = selected && idx == selected_point;
 
         let label_line = Line::from(vec![
             Span::styled(
@@ -657,7 +657,7 @@ fn render_color_cast_curve_block(
         let x_label = ColorCastCurve::FIXED_X[idx];
         let h_val = curve.hue_degrees[idx].clamp(0.0, 360.0);
         let a_val = curve.amount[idx].clamp(-1.0, 1.0);
-        let sel = idx == selected_point;
+        let sel = selected && idx == selected_point;
         let preview_color = color_cast_preview_color(h_val, a_val);
 
         let label_line = Line::from(vec![

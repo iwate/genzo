@@ -178,14 +178,17 @@ fn params_content_area_from_panel(area: Rect) -> Option<Rect> {
 fn layout_visible_param_blocks(content: Rect, scroll_index: usize) -> Vec<(ParamBlockKind, Rect)> {
     let mut out = Vec::new();
     let mut y = content.y;
+    let bottom = content.y + content.height;
 
     for (kind, h) in block_specs().into_iter().skip(scroll_index) {
-        if h == 0 || y + h > content.y + content.height {
+        if h == 0 || y >= bottom {
             break;
         }
-        let rect = Rect::new(content.x, y, content.width, h);
+        let available = bottom.saturating_sub(y);
+        let actual_h = h.min(available);
+        let rect = Rect::new(content.x, y, content.width, actual_h);
         out.push((kind, rect));
-        y += h;
+        y += actual_h;
     }
 
     out

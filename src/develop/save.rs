@@ -312,7 +312,7 @@ fn align_vec(output: &mut Vec<u8>, alignment: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::develop::params::{SaturationCurve, WhiteBalance};
+    use crate::develop::params::{ColorCastCurve, WhiteBalance};
     use std::{fs, io::Write};
     use tempfile::NamedTempFile;
 
@@ -340,11 +340,12 @@ mod tests {
             },
             noise_reduction: 50,
             tone_curve: Default::default(),
-            saturation_curve: SaturationCurve {
-                points: [0.8, 0.9, 1.1, 1.3, 1.5],
+            color_cast_curve: ColorCastCurve {
+                hue_degrees: [200.0, 180.0, 40.0, 30.0, 20.0],
+                amount: [0.4, 0.3, 0.2, -0.1, -0.2],
+                saturation: [0.5, 0.4, 0.3, 0.2, 0.1],
                 enabled: true,
             },
-            color_cast_curve: Default::default(),
         };
 
         save_params_to_dng(raw.path(), &params).expect("save");
@@ -424,7 +425,6 @@ mod tests {
             },
             noise_reduction: 80,
             tone_curve: Default::default(),
-            saturation_curve: Default::default(),
             color_cast_curve: Default::default(),
         };
 
@@ -438,7 +438,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_saturation_curve_xmp_fields_fall_back_to_neutral_defaults() {
+    fn missing_color_cast_saturation_xmp_fields_fall_back_to_defaults() {
         let raw = make_temp_dng();
         let legacy_packet = concat!(
             "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n",
@@ -467,7 +467,6 @@ mod tests {
             .expect("load")
             .expect("embedded XMP should exist");
 
-        assert_eq!(loaded.saturation_curve.points, [1.0, 1.0, 1.0, 1.0, 1.0]);
-        assert!(!loaded.saturation_curve.enabled);
+        assert_eq!(loaded.color_cast_curve.saturation, [0.0, 0.0, 0.0, 0.0, 0.0]);
     }
 }

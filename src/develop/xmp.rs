@@ -5,7 +5,6 @@ pub const GENZO_XMP_NS: &str = "https://genzo.app/ns/1.0/";
 
 pub fn build_xmp_packet(params: &DevelopParams) -> String {
     let tc = &params.tone_curve;
-    let sc = &params.saturation_curve;
     let cc = &params.color_cast_curve;
     format!(
         concat!(
@@ -22,17 +21,16 @@ pub fn build_xmp_packet(params: &DevelopParams) -> String {
             "genzo:ToneCurveP0=\"{tc_p0:.6}\" genzo:ToneCurveP1=\"{tc_p1:.6}\" ",
             "genzo:ToneCurveP2=\"{tc_p2:.6}\" genzo:ToneCurveP3=\"{tc_p3:.6}\" ",
             "genzo:ToneCurveP4=\"{tc_p4:.6}\" ",
-            "genzo:SaturationCurveEnabled=\"{sc_enabled}\" ",
-            "genzo:SaturationCurveP0=\"{sc_p0:.6}\" genzo:SaturationCurveP1=\"{sc_p1:.6}\" ",
-            "genzo:SaturationCurveP2=\"{sc_p2:.6}\" genzo:SaturationCurveP3=\"{sc_p3:.6}\" ",
-            "genzo:SaturationCurveP4=\"{sc_p4:.6}\" ",
             "genzo:ColorCastCurveEnabled=\"{cc_enabled}\" ",
             "genzo:ColorCastHueP0=\"{cc_h0:.6}\" genzo:ColorCastHueP1=\"{cc_h1:.6}\" ",
             "genzo:ColorCastHueP2=\"{cc_h2:.6}\" genzo:ColorCastHueP3=\"{cc_h3:.6}\" ",
             "genzo:ColorCastHueP4=\"{cc_h4:.6}\" ",
             "genzo:ColorCastAmountP0=\"{cc_a0:.6}\" genzo:ColorCastAmountP1=\"{cc_a1:.6}\" ",
             "genzo:ColorCastAmountP2=\"{cc_a2:.6}\" genzo:ColorCastAmountP3=\"{cc_a3:.6}\" ",
-            "genzo:ColorCastAmountP4=\"{cc_a4:.6}\" />\n",
+            "genzo:ColorCastAmountP4=\"{cc_a4:.6}\" ",
+            "genzo:ColorCastSaturationP0=\"{cc_s0:.6}\" genzo:ColorCastSaturationP1=\"{cc_s1:.6}\" ",
+            "genzo:ColorCastSaturationP2=\"{cc_s2:.6}\" genzo:ColorCastSaturationP3=\"{cc_s3:.6}\" ",
+            "genzo:ColorCastSaturationP4=\"{cc_s4:.6}\" />\n",
             "  </rdf:RDF>\n",
             "</x:xmpmeta>\n",
             "<?xpacket end=\"w\"?>"
@@ -51,12 +49,6 @@ pub fn build_xmp_packet(params: &DevelopParams) -> String {
         tc_p2 = tc.points[2],
         tc_p3 = tc.points[3],
         tc_p4 = tc.points[4],
-        sc_enabled = sc.enabled,
-        sc_p0 = sc.points[0],
-        sc_p1 = sc.points[1],
-        sc_p2 = sc.points[2],
-        sc_p3 = sc.points[3],
-        sc_p4 = sc.points[4],
         cc_enabled = cc.enabled,
         cc_h0 = cc.hue_degrees[0],
         cc_h1 = cc.hue_degrees[1],
@@ -68,6 +60,11 @@ pub fn build_xmp_packet(params: &DevelopParams) -> String {
         cc_a2 = cc.amount[2],
         cc_a3 = cc.amount[3],
         cc_a4 = cc.amount[4],
+        cc_s0 = cc.saturation[0],
+        cc_s1 = cc.saturation[1],
+        cc_s2 = cc.saturation[2],
+        cc_s3 = cc.saturation[3],
+        cc_s4 = cc.saturation[4],
     )
 }
 
@@ -127,24 +124,6 @@ pub fn parse_xmp_packet(xml: &str) -> Result<Option<DevelopParams>> {
         if let Some(value) = node.attribute((GENZO_XMP_NS, "ToneCurveP4")) {
             params.tone_curve.points[4] = parse_attr(value, "ToneCurveP4")?;
         }
-        if let Some(value) = node.attribute((GENZO_XMP_NS, "SaturationCurveEnabled")) {
-            params.saturation_curve.enabled = parse_attr(value, "SaturationCurveEnabled")?;
-        }
-        if let Some(value) = node.attribute((GENZO_XMP_NS, "SaturationCurveP0")) {
-            params.saturation_curve.points[0] = parse_attr(value, "SaturationCurveP0")?;
-        }
-        if let Some(value) = node.attribute((GENZO_XMP_NS, "SaturationCurveP1")) {
-            params.saturation_curve.points[1] = parse_attr(value, "SaturationCurveP1")?;
-        }
-        if let Some(value) = node.attribute((GENZO_XMP_NS, "SaturationCurveP2")) {
-            params.saturation_curve.points[2] = parse_attr(value, "SaturationCurveP2")?;
-        }
-        if let Some(value) = node.attribute((GENZO_XMP_NS, "SaturationCurveP3")) {
-            params.saturation_curve.points[3] = parse_attr(value, "SaturationCurveP3")?;
-        }
-        if let Some(value) = node.attribute((GENZO_XMP_NS, "SaturationCurveP4")) {
-            params.saturation_curve.points[4] = parse_attr(value, "SaturationCurveP4")?;
-        }
         if let Some(value) = node.attribute((GENZO_XMP_NS, "ColorCastCurveEnabled")) {
             params.color_cast_curve.enabled = parse_attr(value, "ColorCastCurveEnabled")?;
         }
@@ -177,6 +156,21 @@ pub fn parse_xmp_packet(xml: &str) -> Result<Option<DevelopParams>> {
         }
         if let Some(value) = node.attribute((GENZO_XMP_NS, "ColorCastAmountP4")) {
             params.color_cast_curve.amount[4] = parse_attr(value, "ColorCastAmountP4")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "ColorCastSaturationP0")) {
+            params.color_cast_curve.saturation[0] = parse_attr(value, "ColorCastSaturationP0")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "ColorCastSaturationP1")) {
+            params.color_cast_curve.saturation[1] = parse_attr(value, "ColorCastSaturationP1")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "ColorCastSaturationP2")) {
+            params.color_cast_curve.saturation[2] = parse_attr(value, "ColorCastSaturationP2")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "ColorCastSaturationP3")) {
+            params.color_cast_curve.saturation[3] = parse_attr(value, "ColorCastSaturationP3")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "ColorCastSaturationP4")) {
+            params.color_cast_curve.saturation[4] = parse_attr(value, "ColorCastSaturationP4")?;
         }
         params.clamp_in_place();
         return Ok(Some(params));
@@ -213,7 +207,6 @@ mod tests {
             },
             noise_reduction: 50,
             tone_curve: Default::default(),
-            saturation_curve: Default::default(),
             color_cast_curve: Default::default(),
         };
 
@@ -250,36 +243,13 @@ mod tests {
     }
 
     #[test]
-    fn saturation_curve_round_trip() {
-        use crate::develop::params::SaturationCurve;
-        let params = DevelopParams {
-            saturation_curve: SaturationCurve {
-                points: [0.8, 0.9, 1.1, 1.3, 1.5],
-                enabled: true,
-            },
-            ..DevelopParams::default()
-        };
-
-        let packet = build_xmp_packet(&params);
-        let decoded = parse_xmp_packet(&packet)
-            .expect("parse should succeed")
-            .expect("packet should contain genzo params");
-
-        assert!(decoded.saturation_curve.enabled);
-        assert!((decoded.saturation_curve.points[0] - 0.8).abs() < 1e-5);
-        assert!((decoded.saturation_curve.points[1] - 0.9).abs() < 1e-5);
-        assert!((decoded.saturation_curve.points[2] - 1.1).abs() < 1e-5);
-        assert!((decoded.saturation_curve.points[3] - 1.3).abs() < 1e-5);
-        assert!((decoded.saturation_curve.points[4] - 1.5).abs() < 1e-5);
-    }
-
-    #[test]
     fn color_cast_curve_round_trip() {
         use crate::develop::params::ColorCastCurve;
         let params = DevelopParams {
             color_cast_curve: ColorCastCurve {
                 hue_degrees: [190.0, 180.0, 170.0, 40.0, 30.0],
                 amount: [0.4, 0.3, 0.2, -0.1, -0.2],
+                saturation: [0.5, 0.4, 0.3, 0.2, 0.1],
                 enabled: true,
             },
             ..DevelopParams::default()
@@ -301,6 +271,11 @@ mod tests {
         assert!((decoded.color_cast_curve.amount[2] - 0.2).abs() < 1e-5);
         assert!((decoded.color_cast_curve.amount[3] + 0.1).abs() < 1e-5);
         assert!((decoded.color_cast_curve.amount[4] + 0.2).abs() < 1e-5);
+        assert!((decoded.color_cast_curve.saturation[0] - 0.5).abs() < 1e-5);
+        assert!((decoded.color_cast_curve.saturation[1] - 0.4).abs() < 1e-5);
+        assert!((decoded.color_cast_curve.saturation[2] - 0.3).abs() < 1e-5);
+        assert!((decoded.color_cast_curve.saturation[3] - 0.2).abs() < 1e-5);
+        assert!((decoded.color_cast_curve.saturation[4] - 0.1).abs() < 1e-5);
     }
 
     #[test]

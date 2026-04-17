@@ -52,14 +52,6 @@ pub const TONE_CURVE_RANGE: ParamRange<f32> = ParamRange {
     large_step: 0.10,
 };
 
-pub const SATURATION_CURVE_RANGE: ParamRange<f32> = ParamRange {
-    min: 0.0,
-    max: 2.0,
-    default: 1.0,
-    step: 0.01,
-    large_step: 0.10,
-};
-
 pub const COLOR_CAST_CURVE_AMOUNT_RANGE: ParamRange<f32> = ParamRange {
     min: -1.0,
     max: 1.0,
@@ -74,6 +66,14 @@ pub const COLOR_CAST_CURVE_HUE_RANGE: ParamRange<f32> = ParamRange {
     default: 0.0,
     step: 1.0,
     large_step: 10.0,
+};
+
+pub const COLOR_CAST_CURVE_SATURATION_RANGE: ParamRange<f32> = ParamRange {
+    min: 0.0,
+    max: 1.0,
+    default: 0.0,
+    step: 0.01,
+    large_step: 0.10,
 };
 
 pub const JPEG_QUALITY_RANGE: ParamRange<u8> = ParamRange {
@@ -213,42 +213,8 @@ impl ToneCurve {
     }
 }
 
-/// Saturation curve with 5 fixed x-coordinates: [0.0, 0.25, 0.5, 0.75, 1.0].
-/// Only y-values (range [0,2]) are editable, where 1.0 = neutral, 0.0 = desaturate, 2.0 = double saturation.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct SaturationCurve {
-    /// Y-values (saturation multipliers) for the 5 fixed control points.
-    /// x-values are always [0, 0.25, 0.5, 0.75, 1.0] (brightness bins).
-    pub points: [f32; 5],
-    /// Whether saturation curve is enabled.
-    pub enabled: bool,
-}
-
-impl Default for SaturationCurve {
-    fn default() -> Self {
-        Self {
-            // Neutral curve by default: saturation multiplier = 1.0 for all points.
-            points: [1.0, 1.0, 1.0, 1.0, 1.0],
-            enabled: false,
-        }
-    }
-}
-
-impl SaturationCurve {
-    /// Fixed x-coordinates for the 5 control points (brightness values).
-    pub const FIXED_X: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
-
-    /// Neutral curve: saturation multiplier = 1.0 for all points.
-    pub fn neutral() -> Self {
-        Self {
-            points: [1.0, 1.0, 1.0, 1.0, 1.0],
-            enabled: false,
-        }
-    }
-}
-
 /// Color cast curve with 5 fixed x-coordinates: [0.0, 0.25, 0.5, 0.75, 1.0].
-/// Each point stores target hue in degrees [0,360] and amount [-1,1].
+/// Each point stores target hue in degrees [0,360], amount [-1,1], and tint saturation [0,1].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ColorCastCurve {
     /// Hue targets in degrees for fixed brightness bins.
@@ -256,8 +222,15 @@ pub struct ColorCastCurve {
     /// Signed blend amount for fixed brightness bins.
     /// Positive values blend toward target hue, negative values blend toward its complementary hue.
     pub amount: [f32; 5],
+    /// Tint saturation per point. 0 keeps original chroma, 1 applies full tint chroma.
+    #[serde(default = "default_color_cast_curve_saturation")]
+    pub saturation: [f32; 5],
     /// Whether color cast curve is enabled.
     pub enabled: bool,
+}
+
+fn default_color_cast_curve_saturation() -> [f32; 5] {
+    [COLOR_CAST_CURVE_SATURATION_RANGE.default; 5]
 }
 
 impl Default for ColorCastCurve {
@@ -265,6 +238,7 @@ impl Default for ColorCastCurve {
         Self {
             hue_degrees: [0.0, 0.0, 0.0, 0.0, 0.0],
             amount: [0.0, 0.0, 0.0, 0.0, 0.0],
+            saturation: default_color_cast_curve_saturation(),
             enabled: false,
         }
     }
@@ -312,8 +286,6 @@ pub struct DevelopParams {
     #[serde(default)]
     pub tone_curve: ToneCurve,
     #[serde(default)]
-    pub saturation_curve: SaturationCurve,
-    #[serde(default)]
     pub color_cast_curve: ColorCastCurve,
 }
 
@@ -329,10 +301,6 @@ fn default_noise_reduction() -> u32 {
     NOISE_REDUCTION_RANGE.default
 }
 
-fn default_saturation_curve() -> SaturationCurve {
-    SaturationCurve::default()
-}
-
 fn default_color_cast_curve() -> ColorCastCurve {
     ColorCastCurve::default()
 }
@@ -345,7 +313,6 @@ impl Default for DevelopParams {
             white_balance: WhiteBalance::default(),
             noise_reduction: default_noise_reduction(),
             tone_curve: ToneCurve::default(),
-            saturation_curve: default_saturation_curve(),
             color_cast_curve: default_color_cast_curve(),
         }
     }
@@ -396,15 +363,6 @@ impl DevelopParams {
             }
         }
 
-        // Clamp saturation curve y-values to [0, 2]
-        for y in &mut self.saturation_curve.points {
-            if y.is_nan() || y.is_infinite() {
-                *y = 1.0;
-            } else {
-                *y = y.clamp(SATURATION_CURVE_RANGE.min, SATURATION_CURVE_RANGE.max);
-            }
-        }
-
         for h in &mut self.color_cast_curve.hue_degrees {
             if h.is_nan() || h.is_infinite() {
                 *h = COLOR_CAST_CURVE_HUE_RANGE.default;
@@ -418,6 +376,17 @@ impl DevelopParams {
                 *a = COLOR_CAST_CURVE_AMOUNT_RANGE.default;
             } else {
                 *a = a.clamp(COLOR_CAST_CURVE_AMOUNT_RANGE.min, COLOR_CAST_CURVE_AMOUNT_RANGE.max);
+            }
+        }
+
+        for s in &mut self.color_cast_curve.saturation {
+            if s.is_nan() || s.is_infinite() {
+                *s = COLOR_CAST_CURVE_SATURATION_RANGE.default;
+            } else {
+                *s = s.clamp(
+                    COLOR_CAST_CURVE_SATURATION_RANGE.min,
+                    COLOR_CAST_CURVE_SATURATION_RANGE.max,
+                );
             }
         }
     }
@@ -437,12 +406,10 @@ mod tests {
         assert_eq!(params.tone_curve, ToneCurve::default());
         assert_eq!(params.tone_curve.points, [0.0, 0.25, 0.5, 0.75, 1.0]);
         assert!(!params.tone_curve.enabled);
-        assert_eq!(params.saturation_curve, SaturationCurve::default());
-        assert_eq!(params.saturation_curve.points, [1.0, 1.0, 1.0, 1.0, 1.0]);
-        assert!(!params.saturation_curve.enabled);
         assert_eq!(params.color_cast_curve, ColorCastCurve::default());
         assert_eq!(params.color_cast_curve.hue_degrees, [0.0, 0.0, 0.0, 0.0, 0.0]);
         assert_eq!(params.color_cast_curve.amount, [0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(params.color_cast_curve.saturation, [0.0, 0.0, 0.0, 0.0, 0.0]);
         assert!(!params.color_cast_curve.enabled);
     }
 
@@ -457,13 +424,10 @@ mod tests {
                 points: [0.0, 0.2, 0.6, 0.8, 1.0],
                 enabled: true,
             },
-            saturation_curve: SaturationCurve {
-                points: [1.0, 0.9, 1.1, 1.2, 1.0],
-                enabled: true,
-            },
             color_cast_curve: ColorCastCurve {
                 hue_degrees: [190.0, 190.0, 30.0, 30.0, 30.0],
                 amount: [0.30, 0.20, 0.10, -0.10, -0.20],
+                saturation: [0.50, 0.40, 0.30, 0.20, 0.10],
                 enabled: true,
             },
         };
@@ -500,13 +464,10 @@ mod tests {
                 points: [-0.5, 0.2, 0.5, 1.5, 2.0],
                 enabled: true,
             },
-            saturation_curve: SaturationCurve {
-                points: [-1.0, 0.5, 1.0, 2.5, 3.0],
-                enabled: true,
-            },
             color_cast_curve: ColorCastCurve {
                 hue_degrees: [-30.0, 40.0, 400.0, f32::NAN, f32::INFINITY],
                 amount: [-2.0, -0.5, 0.5, 2.0, f32::NEG_INFINITY],
+                saturation: [-1.0, 0.2, 0.5, 2.0, f32::NAN],
                 enabled: true,
             },
         };
@@ -522,11 +483,11 @@ mod tests {
         assert_eq!(params.tone_curve.points[2], 0.5);
         assert_eq!(params.tone_curve.points[3], 1.0);
         assert_eq!(params.tone_curve.points[4], 1.0);
-        assert_eq!(params.saturation_curve.points[0], 0.0);
-        assert_eq!(params.saturation_curve.points[1], 0.5);
-        assert_eq!(params.saturation_curve.points[2], 1.0);
-        assert_eq!(params.saturation_curve.points[3], 2.0);
-        assert_eq!(params.saturation_curve.points[4], 2.0);
+        assert_eq!(params.color_cast_curve.saturation[0], 0.0);
+        assert_eq!(params.color_cast_curve.saturation[1], 0.2);
+        assert_eq!(params.color_cast_curve.saturation[2], 0.5);
+        assert_eq!(params.color_cast_curve.saturation[3], 1.0);
+        assert_eq!(params.color_cast_curve.saturation[4], 0.0);
     }
 
     #[test]
@@ -540,13 +501,10 @@ mod tests {
                 points: [f32::NAN, f32::INFINITY, 0.5, f32::NEG_INFINITY, 0.75],
                 enabled: true,
             },
-            saturation_curve: SaturationCurve {
-                points: [f32::NAN, f32::INFINITY, 1.0, f32::NEG_INFINITY, 1.5],
-                enabled: true,
-            },
             color_cast_curve: ColorCastCurve {
                 hue_degrees: [f32::NAN, f32::INFINITY, 180.0, f32::NEG_INFINITY, 30.0],
                 amount: [f32::NAN, f32::INFINITY, 0.5, f32::NEG_INFINITY, -0.5],
+                saturation: [f32::NAN, f32::INFINITY, 0.8, f32::NEG_INFINITY, 0.3],
                 enabled: true,
             },
         };
@@ -559,11 +517,6 @@ mod tests {
         assert_eq!(params.tone_curve.points[2], 0.5);
         assert_eq!(params.tone_curve.points[3], 0.5);
         assert_eq!(params.tone_curve.points[4], 0.75);
-        assert_eq!(params.saturation_curve.points[0], 1.0);
-        assert_eq!(params.saturation_curve.points[1], 1.0);
-        assert_eq!(params.saturation_curve.points[2], 1.0);
-        assert_eq!(params.saturation_curve.points[3], 1.0);
-        assert_eq!(params.saturation_curve.points[4], 1.5);
         assert_eq!(params.color_cast_curve.hue_degrees[0], 0.0);
         assert_eq!(params.color_cast_curve.hue_degrees[1], 0.0);
         assert_eq!(params.color_cast_curve.hue_degrees[2], 180.0);
@@ -574,6 +527,11 @@ mod tests {
         assert_eq!(params.color_cast_curve.amount[2], 0.5);
         assert_eq!(params.color_cast_curve.amount[3], 0.0);
         assert_eq!(params.color_cast_curve.amount[4], -0.5);
+        assert_eq!(params.color_cast_curve.saturation[0], 0.0);
+        assert_eq!(params.color_cast_curve.saturation[1], 0.0);
+        assert_eq!(params.color_cast_curve.saturation[2], 0.8);
+        assert_eq!(params.color_cast_curve.saturation[3], 0.0);
+        assert_eq!(params.color_cast_curve.saturation[4], 0.3);
     }
 
     #[test]

@@ -504,7 +504,7 @@ impl App {
                     self.state.params.white_balance = decoded.white_balance.clone();
                     self.state.params.noise_reduction = decoded.noise_reduction;
                     self.state.params.tone_curve = decoded.tone_curve.clone();
-                    self.state.params.saturation_curve = decoded.saturation_curve.clone();
+                    self.state.params.color_cast_curve = decoded.color_cast_curve.clone();
                     self.state.control_panel_state =
                         control_panel::ControlPanelState::new(&self.state.params);
                 }
@@ -926,7 +926,7 @@ fn rect_contains(rect: Rect, column: u16, row: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::develop::{params::SaturationCurve, WhiteBalance};
+    use crate::develop::{params::ColorCastCurve, WhiteBalance};
     use image::DynamicImage;
     use crossterm::event::{MouseButton, MouseEventKind};
     use ratatui::layout::Rect;
@@ -1025,10 +1025,12 @@ mod tests {
     }
 
     #[test]
-    fn file_select_result_reflects_saturation_curve_into_params() {
+    fn file_select_result_reflects_color_cast_curve_into_params() {
         let mut app = make_app();
-        let saturation_curve = SaturationCurve {
-            points: [0.8, 0.9, 1.1, 1.3, 1.5],
+        let color_cast_curve = ColorCastCurve {
+            hue_degrees: [190.0, 170.0, 45.0, 30.0, 20.0],
+            amount: [0.4, 0.3, 0.2, -0.1, -0.2],
+            saturation: [0.5, 0.4, 0.3, 0.2, 0.1],
             enabled: true,
         };
 
@@ -1047,12 +1049,11 @@ mod tests {
                 },
                 noise_reduction: 20,
                 tone_curve: Default::default(),
-                saturation_curve: saturation_curve.clone(),
-                color_cast_curve: Default::default(),
+                color_cast_curve: color_cast_curve.clone(),
             },
             source: DevelopSource::FileSelect,
         });
 
-        assert_eq!(app.state.params.saturation_curve, saturation_curve);
+        assert_eq!(app.state.params.color_cast_curve, color_cast_curve);
     }
 }

@@ -248,7 +248,7 @@ mod tests {
         let params = DevelopParams {
             color_cast_curve: ColorCastCurve {
                 hue_degrees: [190.0, 180.0, 170.0, 40.0, 30.0],
-                amount: [0.4, 0.3, 0.2, -0.1, -0.2],
+                amount: [0.4, 0.3, 0.2, 0.1, 0.2],
                 saturation: [0.5, 0.4, 0.3, 0.2, 0.1],
                 enabled: true,
             },
@@ -269,8 +269,8 @@ mod tests {
         assert!((decoded.color_cast_curve.amount[0] - 0.4).abs() < 1e-5);
         assert!((decoded.color_cast_curve.amount[1] - 0.3).abs() < 1e-5);
         assert!((decoded.color_cast_curve.amount[2] - 0.2).abs() < 1e-5);
-        assert!((decoded.color_cast_curve.amount[3] + 0.1).abs() < 1e-5);
-        assert!((decoded.color_cast_curve.amount[4] + 0.2).abs() < 1e-5);
+        assert!((decoded.color_cast_curve.amount[3] - 0.1).abs() < 1e-5);
+        assert!((decoded.color_cast_curve.amount[4] - 0.2).abs() < 1e-5);
         assert!((decoded.color_cast_curve.saturation[0] - 0.5).abs() < 1e-5);
         assert!((decoded.color_cast_curve.saturation[1] - 0.4).abs() < 1e-5);
         assert!((decoded.color_cast_curve.saturation[2] - 0.3).abs() < 1e-5);

@@ -555,7 +555,7 @@ fn render_color_cast_curve_block(
         }
         let x_label = ColorCastCurve::FIXED_X[idx];
         let h_val = curve.hue_degrees[idx].clamp(0.0, 360.0);
-        let a_val = curve.amount[idx].clamp(-1.0, 1.0);
+        let a_val = curve.amount[idx].clamp(0.0, 1.0);
         let s_val = curve.saturation[idx].clamp(0.0, 1.0);
         let sel = selected && idx == selected_point;
         let preview_color = color_cast_preview_color(h_val, a_val, s_val);
@@ -563,7 +563,7 @@ fn render_color_cast_curve_block(
         let label_line = Line::from(vec![
             Span::styled(
                 format!(
-                    " P{} x={:.2} h={:>6.1} a={:+.2} s={:.2} ",
+                    " P{} x={:.2} h={:>6.1} a={:.2} s={:.2} ",
                     idx + 1,
                     x_label,
                     h_val,
@@ -610,7 +610,7 @@ fn render_color_cast_curve_block(
         wy += 1;
 
         let amount_slider = build_slider(
-            ((a_val as f64 + 1.0) / 2.0).clamp(0.0, 1.0),
+            (a_val as f64).clamp(0.0, 1.0),
             inner.width.saturating_sub(2) as usize,
         );
         let amount_line = Line::from(Span::styled(
@@ -662,12 +662,8 @@ fn build_slider(ratio: f64, width: usize) -> String {
 }
 
 fn color_cast_preview_color(hue_degrees: f32, amount: f32, saturation_amount: f32) -> Color {
-    let effective_hue = if amount >= 0.0 {
-        normalize_preview_hue(hue_degrees)
-    } else {
-        normalize_preview_hue(hue_degrees + 180.0)
-    };
-    let saturation = (amount.abs() * saturation_amount.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    let effective_hue = normalize_preview_hue(hue_degrees);
+    let saturation = (amount.clamp(0.0, 1.0) * saturation_amount.clamp(0.0, 1.0)).clamp(0.0, 1.0);
     let (r, g, b) = hsl_degrees_to_rgb(effective_hue, saturation, 0.5);
     Color::Rgb(r, g, b)
 }
@@ -1903,9 +1899,9 @@ mod tests {
     }
 
     #[test]
-    fn color_cast_preview_color_uses_complementary_hue_for_negative_amount() {
-        let color = color_cast_preview_color(30.0, -1.0, 1.0);
-        assert_eq!(color, Color::Rgb(0, 128, 255));
+    fn color_cast_preview_color_uses_target_hue_for_positive_amount_with_saturation() {
+        let color = color_cast_preview_color(30.0, 1.0, 1.0);
+        assert_eq!(color, Color::Rgb(255, 128, 0));
     }
 
     #[test]

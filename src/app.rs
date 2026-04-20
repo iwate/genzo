@@ -1029,7 +1029,7 @@ mod tests {
         let mut app = make_app();
         let color_cast_curve = ColorCastCurve {
             hue_degrees: [190.0, 170.0, 45.0, 30.0, 20.0],
-            amount: [0.4, 0.3, 0.2, -0.1, -0.2],
+            amount: [0.4, 0.3, 0.2, 0.1, 0.2],
             saturation: [0.5, 0.4, 0.3, 0.2, 0.1],
             enabled: true,
         };

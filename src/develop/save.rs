@@ -342,7 +342,7 @@ mod tests {
             tone_curve: Default::default(),
             color_cast_curve: ColorCastCurve {
                 hue_degrees: [200.0, 180.0, 40.0, 30.0, 20.0],
-                amount: [0.4, 0.3, 0.2, -0.1, -0.2],
+                amount: [0.4, 0.3, 0.2, 0.1, 0.2],
                 saturation: [0.5, 0.4, 0.3, 0.2, 0.1],
                 enabled: true,
             },

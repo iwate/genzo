@@ -53,7 +53,7 @@ pub const TONE_CURVE_RANGE: ParamRange<f32> = ParamRange {
 };
 
 pub const COLOR_CAST_CURVE_AMOUNT_RANGE: ParamRange<f32> = ParamRange {
-    min: -1.0,
+    min: 0.0,
     max: 1.0,
     default: 0.0,
     step: 0.01,
@@ -214,13 +214,12 @@ impl ToneCurve {
 }
 
 /// Color cast curve with 5 fixed x-coordinates: [0.0, 0.25, 0.5, 0.75, 1.0].
-/// Each point stores target hue in degrees [0,360], amount [-1,1], and tint saturation [0,1].
+/// Each point stores target hue in degrees [0,360], amount [0,1], and tint saturation [0,1].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ColorCastCurve {
     /// Hue targets in degrees for fixed brightness bins.
     pub hue_degrees: [f32; 5],
-    /// Signed blend amount for fixed brightness bins.
-    /// Positive values blend toward target hue, negative values blend toward its complementary hue.
+    /// Blend amount for fixed brightness bins.
     pub amount: [f32; 5],
     /// Tint saturation per point. 0 keeps original chroma, 1 applies full tint chroma.
     #[serde(default = "default_color_cast_curve_saturation")]
@@ -426,7 +425,7 @@ mod tests {
             },
             color_cast_curve: ColorCastCurve {
                 hue_degrees: [190.0, 190.0, 30.0, 30.0, 30.0],
-                amount: [0.30, 0.20, 0.10, -0.10, -0.20],
+                amount: [0.30, 0.20, 0.10, 0.10, 0.20],
                 saturation: [0.50, 0.40, 0.30, 0.20, 0.10],
                 enabled: true,
             },
@@ -466,7 +465,7 @@ mod tests {
             },
             color_cast_curve: ColorCastCurve {
                 hue_degrees: [-30.0, 40.0, 400.0, f32::NAN, f32::INFINITY],
-                amount: [-2.0, -0.5, 0.5, 2.0, f32::NEG_INFINITY],
+                amount: [-2.0, 0.2, 0.5, 2.0, f32::NEG_INFINITY],
                 saturation: [-1.0, 0.2, 0.5, 2.0, f32::NAN],
                 enabled: true,
             },
@@ -503,7 +502,7 @@ mod tests {
             },
             color_cast_curve: ColorCastCurve {
                 hue_degrees: [f32::NAN, f32::INFINITY, 180.0, f32::NEG_INFINITY, 30.0],
-                amount: [f32::NAN, f32::INFINITY, 0.5, f32::NEG_INFINITY, -0.5],
+                amount: [f32::NAN, f32::INFINITY, 0.5, f32::NEG_INFINITY, 0.3],
                 saturation: [f32::NAN, f32::INFINITY, 0.8, f32::NEG_INFINITY, 0.3],
                 enabled: true,
             },
@@ -526,7 +525,7 @@ mod tests {
         assert_eq!(params.color_cast_curve.amount[1], 0.0);
         assert_eq!(params.color_cast_curve.amount[2], 0.5);
         assert_eq!(params.color_cast_curve.amount[3], 0.0);
-        assert_eq!(params.color_cast_curve.amount[4], -0.5);
+        assert_eq!(params.color_cast_curve.amount[4], 0.3);
         assert_eq!(params.color_cast_curve.saturation[0], 0.0);
         assert_eq!(params.color_cast_curve.saturation[1], 0.0);
         assert_eq!(params.color_cast_curve.saturation[2], 0.8);

@@ -629,7 +629,7 @@ fn apply_color_cast_curve_postprocess(image: &mut DynamicImage, curve: &ColorCas
 }
 
 fn interpolate_color_cast_amount(curve: &ColorCastCurve, x: f32) -> f32 {
-    interpolate_linear_5(ColorCastCurve::FIXED_X, curve.amount, x, -1.0, 1.0)
+    interpolate_linear_5(ColorCastCurve::FIXED_X, curve.amount, x, 0.0, 1.0)
 }
 
 fn interpolate_color_cast_saturation(curve: &ColorCastCurve, x: f32) -> f32 {
@@ -641,19 +641,13 @@ fn apply_color_cast_to_rgb(r: f32, g: f32, b: f32, curve: &ColorCastCurve) -> (f
     let target_hue = interpolate_color_cast_hue(curve, tonal_x) / 360.0;
     let amount = interpolate_color_cast_amount(curve, tonal_x);
     let tint_saturation = interpolate_color_cast_saturation(curve, tonal_x);
-    let strength = (amount.abs().clamp(0.0, 1.0) * tint_saturation.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    let strength = (amount.clamp(0.0, 1.0) * tint_saturation.clamp(0.0, 1.0)).clamp(0.0, 1.0);
 
     if strength < f32::EPSILON {
         return (r, g, b);
     }
 
-    let effective_hue = if amount >= 0.0 {
-        target_hue
-    } else {
-        (target_hue + 0.5).rem_euclid(1.0)
-    };
-
-    let (tint_r, tint_g, tint_b) = hsl_to_rgb(effective_hue, 1.0, tonal_x.clamp(0.0, 1.0));
+    let (tint_r, tint_g, tint_b) = hsl_to_rgb(target_hue, 1.0, tonal_x.clamp(0.0, 1.0));
 
     (
         lerp_channel(r, tint_r, strength),
@@ -979,21 +973,20 @@ mod tests {
     }
 
     #[test]
-    fn color_cast_curve_postprocess_negative_amount_blends_toward_complementary_hue() {
+    fn color_cast_curve_postprocess_zero_amount_is_noop() {
         let mut img = DynamicImage::ImageRgb8(
             ImageBuffer::from_pixel(1, 1, Rgb([0_u8, 255_u8, 0_u8]))
         );
         let curve = ColorCastCurve {
             hue_degrees: [180.0, 180.0, 180.0, 180.0, 180.0],
-            amount: [-1.0, -1.0, -1.0, -1.0, -1.0],
+            amount: [0.0, 0.0, 0.0, 0.0, 0.0],
             saturation: [1.0, 1.0, 1.0, 1.0, 1.0],
             enabled: true,
         };
 
         apply_color_cast_curve_postprocess(&mut img, &curve);
         let px = img.to_rgb8().get_pixel(0, 0).0;
-        assert!(px[0] > px[1]);
-        assert!(px[0] > px[2]);
+        assert_eq!(px, [0_u8, 255_u8, 0_u8]);
     }
 
     #[test]

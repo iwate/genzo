@@ -513,8 +513,6 @@ fn render_tone_curve_block(
             format!(" {} ", slider_str),
             if sel {
                 Style::default().fg(Color::Yellow)
-            } else if selected {
-                Style::default().fg(Color::White)
             } else {
                 Style::default().fg(Color::DarkGray)
             },

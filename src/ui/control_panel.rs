@@ -599,18 +599,11 @@ fn render_color_cast_curve_block(
         );
         wy += 1;
 
-        let hue_slider = build_slider(
-            (h_val as f64 / 360.0).clamp(0.0, 1.0),
+        let hue_line = build_hue_gradient_line(
             inner.width.saturating_sub(2) as usize,
+            (h_val as f64 / 360.0).clamp(0.0, 1.0),
+            sel && selected_field == ColorCastField::Hue,
         );
-        let hue_line = Line::from(Span::styled(
-            format!(" H {} ", hue_slider),
-            if sel && selected_field == ColorCastField::Hue {
-                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::DarkGray)
-            },
-        ));
         frame.render_widget(
             Paragraph::new(hue_line),
             Rect::new(inner.x, wy, inner.width, 1),
@@ -663,6 +656,50 @@ fn build_slider(ratio: f64, width: usize) -> String {
     let filled = (ratio * width as f64).round() as usize;
     let empty = width.saturating_sub(filled);
     format!("{}{}", "█".repeat(filled), "░".repeat(empty))
+}
+
+fn build_hue_gradient_line(width: usize, indicator_ratio: f64, selected: bool) -> Line<'static> {
+    let mut spans = Vec::with_capacity(width + 2);
+    spans.push(Span::styled(
+        " H ",
+        if selected {
+            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::White)
+        },
+    ));
+
+    if width == 0 {
+        spans.push(Span::raw(" "));
+        return Line::from(spans);
+    }
+
+    let marker_index = (indicator_ratio.clamp(0.0, 1.0) * width.saturating_sub(1) as f64).round() as usize;
+    for i in 0..width {
+        if i == marker_index {
+            spans.push(Span::styled(
+                "│",
+                if selected {
+                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::White)
+                },
+            ));
+            continue;
+        }
+
+        let t = if width <= 1 {
+            0.0
+        } else {
+            i as f32 / (width as f32 - 1.0)
+        };
+        let hue = t * 360.0;
+        let (r, g, b) = hsl_degrees_to_rgb(hue, 1.0, 0.5);
+        spans.push(Span::styled("█", Style::default().fg(Color::Rgb(r, g, b))));
+    }
+
+    spans.push(Span::raw(" "));
+    Line::from(spans)
 }
 
 fn color_cast_preview_color(hue_degrees: f32, amount: f32, saturation_amount: f32) -> Color {

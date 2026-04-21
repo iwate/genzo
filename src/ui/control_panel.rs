@@ -386,7 +386,7 @@ fn render_white_balance_block(
         let label_line = Line::from(vec![Span::styled(
             format!(" {} {:5.2} ", label, val),
             if sel {
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(Color::White)
             },
@@ -404,7 +404,7 @@ fn render_white_balance_block(
         let slider_line = Line::from(Span::styled(
             format!(" {} ", slider_str),
             if sel {
-                Style::default().fg(Color::Yellow)
+                Style::default().fg(Color::Cyan)
             } else {
                 Style::default().fg(Color::DarkGray)
             },
@@ -424,7 +424,7 @@ fn render_param_block(frame: &mut Frame, area: Rect, title: &str, ratio: f64, se
         Style::default().fg(Color::DarkGray)
     };
     let title_style = if selected {
-        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+        Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(Color::White)
     };
@@ -442,7 +442,7 @@ fn render_param_block(frame: &mut Frame, area: Rect, title: &str, ratio: f64, se
     let slider_line = Line::from(Span::styled(
         format!(" {} ", slider_str),
         if selected {
-            Style::default().fg(Color::Yellow)
+            Style::default().fg(Color::Cyan)
         } else {
             Style::default().fg(Color::DarkGray)
         },
@@ -463,7 +463,7 @@ fn render_tone_curve_block(
         Style::default().fg(Color::DarkGray)
     };
     let title_style = if selected {
-        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+        Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(Color::White)
     };
@@ -492,7 +492,7 @@ fn render_tone_curve_block(
             Span::styled(
                 format!(" P{} x={:.2} y={:.2} ", idx + 1, x_label, y_val),
                 if sel {
-                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(Color::White)
                 },
@@ -512,7 +512,7 @@ fn render_tone_curve_block(
         let slider_line = Line::from(Span::styled(
             format!(" {} ", slider_str),
             if sel {
-                Style::default().fg(Color::Yellow)
+                Style::default().fg(Color::Cyan)
             } else {
                 Style::default().fg(Color::DarkGray)
             },
@@ -539,7 +539,7 @@ fn render_color_cast_curve_block(
         Style::default().fg(Color::DarkGray)
     };
     let title_style = if selected {
-        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+        Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(Color::White)
     };
@@ -581,7 +581,7 @@ fn render_color_cast_curve_block(
                     s_val,
                 ),
                 if sel {
-                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(Color::White)
                 },
@@ -606,7 +606,7 @@ fn render_color_cast_curve_block(
         let hue_line = Line::from(Span::styled(
             format!(" H {} ", hue_slider),
             if sel && selected_field == ColorCastField::Hue {
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(Color::DarkGray)
             },
@@ -624,7 +624,7 @@ fn render_color_cast_curve_block(
         let amount_line = Line::from(Span::styled(
             format!(" A {} ", amount_slider),
             if sel && selected_field == ColorCastField::Amount {
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(Color::DarkGray)
             },
@@ -642,7 +642,7 @@ fn render_color_cast_curve_block(
         let saturation_line = Line::from(Span::styled(
             format!(" S {} ", saturation_slider),
             if sel && selected_field == ColorCastField::Saturation {
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(Color::DarkGray)
             },

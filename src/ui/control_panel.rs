@@ -617,7 +617,7 @@ fn render_color_cast_curve_block(
         let amount_line = Line::from(Span::styled(
             format!(" A {} ", amount_slider),
             if sel && selected_field == ColorCastField::Amount {
-                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+                Style::default().fg(preview_color).add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(Color::DarkGray)
             },
@@ -635,7 +635,7 @@ fn render_color_cast_curve_block(
         let saturation_line = Line::from(Span::styled(
             format!(" S {} ", saturation_slider),
             if sel && selected_field == ColorCastField::Saturation {
-                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+                Style::default().fg(preview_color).add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(Color::DarkGray)
             },

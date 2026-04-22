@@ -586,8 +586,6 @@ fn render_color_cast_curve_block(
                     Style::default().fg(Color::White)
                 },
             ),
-            Span::styled("■", Style::default().fg(preview_color)),
-            Span::raw(" "),
             Span::styled(
                 if idx == 0 { "  (↑↓:field/point  ←→:adjust)" } else { "" },
                 Style::default().fg(Color::DarkGray),
@@ -619,7 +617,7 @@ fn render_color_cast_curve_block(
             if sel && selected_field == ColorCastField::Amount {
                 Style::default().fg(preview_color).add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::DarkGray)
+                Style::default().fg(preview_color)
             },
         ));
         frame.render_widget(
@@ -637,7 +635,7 @@ fn render_color_cast_curve_block(
             if sel && selected_field == ColorCastField::Saturation {
                 Style::default().fg(preview_color).add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::DarkGray)
+                Style::default().fg(preview_color)
             },
         ));
         frame.render_widget(

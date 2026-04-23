@@ -20,14 +20,14 @@ use ratatui::{
 /// Param items addressable by `selected_param_index` (0-14).
 const PARAM_COUNT: usize = 15;
 
-const TONE_CURVE_PARAM_INDEX: usize = 7;
-const COLOR_CAST_CURVE_PARAM_INDEX: usize = 8;
-const LENS_CORR_K0_PARAM_INDEX: usize = 9;
-const LENS_CORR_K1_PARAM_INDEX: usize = 10;
-const LENS_CORR_K2_PARAM_INDEX: usize = 11;
-const LENS_CORR_K3_PARAM_INDEX: usize = 12;
-const LENS_CORR_CX_PARAM_INDEX: usize = 13;
-const LENS_CORR_CY_PARAM_INDEX: usize = 14;
+const LENS_CORR_K0_PARAM_INDEX: usize = 7;
+const LENS_CORR_K1_PARAM_INDEX: usize = 8;
+const LENS_CORR_K2_PARAM_INDEX: usize = 9;
+const LENS_CORR_K3_PARAM_INDEX: usize = 10;
+const LENS_CORR_CX_PARAM_INDEX: usize = 11;
+const LENS_CORR_CY_PARAM_INDEX: usize = 12;
+const TONE_CURVE_PARAM_INDEX: usize = 13;
+const COLOR_CAST_CURVE_PARAM_INDEX: usize = 14;
 const TONE_CURVE_POINT_COUNT: usize = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -127,9 +127,9 @@ fn block_specs() -> [(ParamBlockKind, u16); 7] {
         (ParamBlockKind::HighlightRecovery, 3),
         (ParamBlockKind::WhiteBalance, (4_u16 * 2) + 2),
         (ParamBlockKind::NoiseReduction, 3),
+        (ParamBlockKind::LensCorrection, lens_correction_block_height()),
         (ParamBlockKind::ToneCurve, tone_curve_block_height()),
         (ParamBlockKind::ColorCastCurve, color_cast_curve_block_height()),
-        (ParamBlockKind::LensCorrection, lens_correction_block_height()),
     ]
 }
 
@@ -139,9 +139,10 @@ fn param_index_to_block_kind(idx: usize) -> ParamBlockKind {
         1 => ParamBlockKind::HighlightRecovery,
         2 | 3 | 4 | 5 => ParamBlockKind::WhiteBalance,
         6 => ParamBlockKind::NoiseReduction,
+        LENS_CORR_K0_PARAM_INDEX..=LENS_CORR_CY_PARAM_INDEX => ParamBlockKind::LensCorrection,
         TONE_CURVE_PARAM_INDEX => ParamBlockKind::ToneCurve,
         COLOR_CAST_CURVE_PARAM_INDEX => ParamBlockKind::ColorCastCurve,
-        _ => ParamBlockKind::LensCorrection,
+        _ => ParamBlockKind::ColorCastCurve,
     }
 }
 
@@ -151,9 +152,9 @@ fn block_kind_to_scroll_index(kind: ParamBlockKind) -> usize {
         ParamBlockKind::HighlightRecovery => 1,
         ParamBlockKind::WhiteBalance => 2,
         ParamBlockKind::NoiseReduction => 3,
-        ParamBlockKind::ToneCurve => 4,
-        ParamBlockKind::ColorCastCurve => 5,
-        ParamBlockKind::LensCorrection => 6,
+        ParamBlockKind::LensCorrection => 4,
+        ParamBlockKind::ToneCurve => 5,
+        ParamBlockKind::ColorCastCurve => 6,
     }
 }
 
@@ -2143,7 +2144,7 @@ mod tests {
         state.ui_state.control_panel_area = Some(Rect::new(10, 2, 30, 40));
 
         // Click in tone-curve P1 slider row and mid x.
-        let tone_row = 2 + 1 + 1 + 3 + 3 + 10 + 3 + 2;
+        let tone_row = 39;
         let tone_col = 10 + 1 + 14;
         let action = handle_event(&mut state, &mouse_left_down(tone_col, tone_row));
 
@@ -2176,7 +2177,7 @@ mod tests {
         state.ui_state.control_panel_area = Some(Rect::new(10, 2, 30, 60));
 
         // Click in color-cast P1 amount slider row and mid x.
-        let cc_amount_row = 2 + 1 + 1 + 3 + 3 + 10 + 22 + 3;
+        let cc_amount_row = 52;
         let cc_col = 10 + 1 + 14;
         let action = handle_event(&mut state, &mouse_left_down(cc_col, cc_amount_row));
 
@@ -2192,7 +2193,7 @@ mod tests {
         state.ui_state.control_tab = ControlTab::Params;
         state.ui_state.control_panel_area = Some(Rect::new(10, 2, 30, 60));
 
-        let cc_saturation_row = 39;
+        let cc_saturation_row = 53;
         let cc_col = 10 + 1 + 14;
         let action = handle_event(&mut state, &mouse_left_down(cc_col, cc_saturation_row));
 

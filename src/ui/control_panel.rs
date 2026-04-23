@@ -2,7 +2,8 @@ use crate::app::{AppState, ControlTab, PaneFocus};
 use crate::develop::params::{
     DevelopParams, EXPOSURE_RANGE, HIGHLIGHT_RECOVERY_RANGE, NOISE_REDUCTION_RANGE,
     WHITE_BALANCE_RANGE, TONE_CURVE_RANGE, COLOR_CAST_CURVE_AMOUNT_RANGE,
-    COLOR_CAST_CURVE_HUE_RANGE, COLOR_CAST_CURVE_SATURATION_RANGE, ColorCastCurve, ToneCurve,
+    COLOR_CAST_CURVE_HUE_RANGE, COLOR_CAST_CURVE_SATURATION_RANGE, LENS_CORR_CENTER_RANGE,
+    LENS_CORR_K_RANGE, ColorCastCurve, ToneCurve,
 };
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::{
@@ -16,11 +17,17 @@ use ratatui::{
 
 // ─── State ──────────────────────────────────────────────────────────────────
 
-/// Param items addressable by `selected_param_index` (0-8).
-const PARAM_COUNT: usize = 9;
+/// Param items addressable by `selected_param_index` (0-14).
+const PARAM_COUNT: usize = 15;
 
 const TONE_CURVE_PARAM_INDEX: usize = 7;
 const COLOR_CAST_CURVE_PARAM_INDEX: usize = 8;
+const LENS_CORR_K0_PARAM_INDEX: usize = 9;
+const LENS_CORR_K1_PARAM_INDEX: usize = 10;
+const LENS_CORR_K2_PARAM_INDEX: usize = 11;
+const LENS_CORR_K3_PARAM_INDEX: usize = 12;
+const LENS_CORR_CX_PARAM_INDEX: usize = 13;
+const LENS_CORR_CY_PARAM_INDEX: usize = 14;
 const TONE_CURVE_POINT_COUNT: usize = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,6 +45,7 @@ enum ParamBlockKind {
     NoiseReduction,
     ToneCurve,
     ColorCastCurve,
+    LensCorrection,
 }
 
 fn tone_curve_block_height() -> u16 {
@@ -48,6 +56,11 @@ fn tone_curve_block_height() -> u16 {
 fn color_cast_curve_block_height() -> u16 {
     // label row + hue slider row + amount slider row + saturation slider row per point.
     (TONE_CURVE_POINT_COUNT as u16 * 4) + 2
+}
+
+fn lens_correction_block_height() -> u16 {
+    // label row + slider row per channel for k0..k3,cx,cy + border
+    (6_u16 * 2) + 2
 }
 
 pub struct ControlPanelState {
@@ -108,7 +121,7 @@ fn params_to_yaml_lines(params: &DevelopParams) -> Vec<String> {
         .collect()
 }
 
-fn block_specs() -> [(ParamBlockKind, u16); 6] {
+fn block_specs() -> [(ParamBlockKind, u16); 7] {
     [
         (ParamBlockKind::Exposure, 3),
         (ParamBlockKind::HighlightRecovery, 3),
@@ -116,6 +129,7 @@ fn block_specs() -> [(ParamBlockKind, u16); 6] {
         (ParamBlockKind::NoiseReduction, 3),
         (ParamBlockKind::ToneCurve, tone_curve_block_height()),
         (ParamBlockKind::ColorCastCurve, color_cast_curve_block_height()),
+        (ParamBlockKind::LensCorrection, lens_correction_block_height()),
     ]
 }
 
@@ -126,7 +140,8 @@ fn param_index_to_block_kind(idx: usize) -> ParamBlockKind {
         2 | 3 | 4 | 5 => ParamBlockKind::WhiteBalance,
         6 => ParamBlockKind::NoiseReduction,
         TONE_CURVE_PARAM_INDEX => ParamBlockKind::ToneCurve,
-        _ => ParamBlockKind::ColorCastCurve,
+        COLOR_CAST_CURVE_PARAM_INDEX => ParamBlockKind::ColorCastCurve,
+        _ => ParamBlockKind::LensCorrection,
     }
 }
 
@@ -138,6 +153,7 @@ fn block_kind_to_scroll_index(kind: ParamBlockKind) -> usize {
         ParamBlockKind::NoiseReduction => 3,
         ParamBlockKind::ToneCurve => 4,
         ParamBlockKind::ColorCastCurve => 5,
+        ParamBlockKind::LensCorrection => 6,
     }
 }
 
@@ -316,6 +332,12 @@ fn render_params_tab(frame: &mut Frame, state: &AppState, area: Rect) {
                     cp.selected_color_cast_curve_field,
                     selected,
                 );
+            }
+            ParamBlockKind::LensCorrection => {
+                let selected = focused
+                    && (LENS_CORR_K0_PARAM_INDEX..=LENS_CORR_CY_PARAM_INDEX)
+                        .contains(&cp.selected_param_index);
+                render_lens_correction_block(frame, rect, p, cp, selected);
             }
         }
     }
@@ -643,6 +665,83 @@ fn render_color_cast_curve_block(
             Rect::new(inner.x, wy, inner.width, 1),
         );
         wy += 1;
+    }
+}
+
+fn render_lens_correction_block(
+    frame: &mut Frame,
+    area: Rect,
+    p: &DevelopParams,
+    cp: &ControlPanelState,
+    selected: bool,
+) {
+    let block = Block::default()
+        .title(Span::styled(
+            format!(
+                " Lens Correction [{}] ",
+                if p.lens_correction.enabled { "ON" } else { "OFF" }
+            ),
+            if selected {
+                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::White)
+            },
+        ))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(if selected {
+            Color::Cyan
+        } else {
+            Color::DarkGray
+        }));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let items = [
+        ("k0", p.lens_correction.k0, LENS_CORR_K0_PARAM_INDEX),
+        ("k1", p.lens_correction.k1, LENS_CORR_K1_PARAM_INDEX),
+        ("k2", p.lens_correction.k2, LENS_CORR_K2_PARAM_INDEX),
+        ("k3", p.lens_correction.k3, LENS_CORR_K3_PARAM_INDEX),
+        ("cx", p.lens_correction.cx, LENS_CORR_CX_PARAM_INDEX),
+        ("cy", p.lens_correction.cy, LENS_CORR_CY_PARAM_INDEX),
+    ];
+
+    let mut y = inner.y;
+    for (label, val, idx) in items {
+        if y + 2 > inner.y + inner.height {
+            break;
+        }
+        let sel = cp.selected_param_index == idx;
+        let line = Line::from(vec![Span::styled(
+            format!(" {} {:>+8.4} ", label, val),
+            if sel {
+                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::White)
+            },
+        )]);
+        frame.render_widget(Paragraph::new(line), Rect::new(inner.x, y, inner.width, 1));
+        y += 1;
+
+        let (min, max) = if idx <= LENS_CORR_K3_PARAM_INDEX {
+            (LENS_CORR_K_RANGE.min, LENS_CORR_K_RANGE.max)
+        } else {
+            (LENS_CORR_CENTER_RANGE.min, LENS_CORR_CENTER_RANGE.max)
+        };
+        let ratio = ((val - min) / (max - min)).clamp(0.0, 1.0);
+        let slider = build_slider(ratio, inner.width.saturating_sub(2) as usize);
+        let slider_line = Line::from(Span::styled(
+            format!(" {} ", slider),
+            if sel {
+                Style::default().fg(Color::Cyan)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            },
+        ));
+        frame.render_widget(
+            Paragraph::new(slider_line),
+            Rect::new(inner.x, y, inner.width, 1),
+        );
+        y += 1;
     }
 }
 
@@ -1239,6 +1338,17 @@ fn slider_hit_test(state: &AppState, column: u16, row: u16) -> Option<(usize, f6
                     return Some((6, ratio));
                 }
             }
+            ParamBlockKind::LensCorrection => {
+                let inner_x = block.x + 1;
+                let inner_width = block.width.saturating_sub(2);
+                for ch in 0..6_u16 {
+                    let slider_row = block.y + 1 + ch * 2 + 1;
+                    if row == slider_row {
+                        let ratio = ratio_from_column(column, inner_x, inner_width);
+                        return Some(((LENS_CORR_K0_PARAM_INDEX as u16 + ch) as usize, ratio));
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1387,6 +1497,40 @@ fn set_param_from_ratio(params: &mut DevelopParams, idx: usize, ratio: f64) -> b
             let quantized = (v / step).round() * step;
             params.noise_reduction = quantized.clamp(min, max).round() as u32;
             params.noise_reduction != old
+        }
+        LENS_CORR_K0_PARAM_INDEX..=LENS_CORR_K3_PARAM_INDEX => {
+            let old;
+            let changed;
+            let min = LENS_CORR_K_RANGE.min;
+            let max = LENS_CORR_K_RANGE.max;
+            let step = LENS_CORR_K_RANGE.step;
+            let v = min + r * (max - min);
+            let quantized = (v / step).round() * step;
+            {
+                let channel = lens_channel_mut(params, idx);
+                old = *channel;
+                *channel = quantized.clamp(min, max);
+                changed = (*channel - old).abs() > f64::EPSILON;
+            }
+            params.lens_correction.enabled = true;
+            changed
+        }
+        LENS_CORR_CX_PARAM_INDEX | LENS_CORR_CY_PARAM_INDEX => {
+            let old;
+            let changed;
+            let min = LENS_CORR_CENTER_RANGE.min;
+            let max = LENS_CORR_CENTER_RANGE.max;
+            let step = LENS_CORR_CENTER_RANGE.step;
+            let v = min + r * (max - min);
+            let quantized = (v / step).round() * step;
+            {
+                let channel = lens_channel_mut(params, idx);
+                old = *channel;
+                *channel = quantized.clamp(min, max);
+                changed = (*channel - old).abs() > f64::EPSILON;
+            }
+            params.lens_correction.enabled = true;
+            changed
         }
         COLOR_CAST_CURVE_PARAM_INDEX => {
             set_color_cast_curve_amount_from_ratio(params, 2, r)
@@ -1655,6 +1799,39 @@ fn adjust_param(
             params.noise_reduction = new_val.round() as u32;
             true
         }
+        LENS_CORR_K0_PARAM_INDEX..=LENS_CORR_K3_PARAM_INDEX => {
+            let delta = match step {
+                StepSize::Small => LENS_CORR_K_RANGE.step,
+                StepSize::Large => LENS_CORR_K_RANGE.large_step,
+            };
+            let old;
+            let changed;
+            {
+                let ch = lens_channel_mut(params, idx);
+                old = *ch;
+                *ch = (*ch + sign * delta).clamp(LENS_CORR_K_RANGE.min, LENS_CORR_K_RANGE.max);
+                changed = (*ch - old).abs() > f64::EPSILON;
+            }
+            params.lens_correction.enabled = true;
+            changed
+        }
+        LENS_CORR_CX_PARAM_INDEX | LENS_CORR_CY_PARAM_INDEX => {
+            let delta = match step {
+                StepSize::Small => LENS_CORR_CENTER_RANGE.step,
+                StepSize::Large => LENS_CORR_CENTER_RANGE.large_step,
+            };
+            let old;
+            let changed;
+            {
+                let ch = lens_channel_mut(params, idx);
+                old = *ch;
+                *ch = (*ch + sign * delta)
+                    .clamp(LENS_CORR_CENTER_RANGE.min, LENS_CORR_CENTER_RANGE.max);
+                changed = (*ch - old).abs() > f64::EPSILON;
+            }
+            params.lens_correction.enabled = true;
+            changed
+        }
         TONE_CURVE_PARAM_INDEX => {
             let point_idx = tone_curve_point_idx.min(TONE_CURVE_POINT_COUNT - 1);
             let delta = match step {
@@ -1733,7 +1910,21 @@ fn reset_param(
         6 => params.noise_reduction = NOISE_REDUCTION_RANGE.default,
         TONE_CURVE_PARAM_INDEX => params.tone_curve = ToneCurve::linear(),
         COLOR_CAST_CURVE_PARAM_INDEX => params.color_cast_curve = ColorCastCurve::neutral(),
+        LENS_CORR_K0_PARAM_INDEX..=LENS_CORR_CY_PARAM_INDEX => {
+            params.lens_correction = crate::develop::params::LensCorrection::neutral();
+        }
         _ => {}
+    }
+}
+
+fn lens_channel_mut(params: &mut DevelopParams, idx: usize) -> &mut f64 {
+    match idx {
+        LENS_CORR_K0_PARAM_INDEX => &mut params.lens_correction.k0,
+        LENS_CORR_K1_PARAM_INDEX => &mut params.lens_correction.k1,
+        LENS_CORR_K2_PARAM_INDEX => &mut params.lens_correction.k2,
+        LENS_CORR_K3_PARAM_INDEX => &mut params.lens_correction.k3,
+        LENS_CORR_CX_PARAM_INDEX => &mut params.lens_correction.cx,
+        _ => &mut params.lens_correction.cy,
     }
 }
 
@@ -1801,14 +1992,28 @@ mod tests {
         assert_eq!(state.control_panel_state.selected_param_index, 0);
 
         // Down to last item (curve controls consume extra Down presses for point navigation)
-        for _ in 0..10 {
+        for _ in 0..40 {
             handle_event(&mut state, &key_event(KeyCode::Down));
         }
-        assert_eq!(state.control_panel_state.selected_param_index, 8);
+        assert_eq!(state.control_panel_state.selected_param_index, PARAM_COUNT - 1);
 
         // Down at last stays at last
         handle_event(&mut state, &key_event(KeyCode::Down));
-        assert_eq!(state.control_panel_state.selected_param_index, 8);
+        assert_eq!(state.control_panel_state.selected_param_index, PARAM_COUNT - 1);
+    }
+
+    #[test]
+    fn lens_correction_right_adjusts_k0() {
+        let mut state = make_state();
+        state.ui_state.focus = PaneFocus::ControlPanel;
+        state.ui_state.control_tab = ControlTab::Params;
+        state.control_panel_state.selected_param_index = LENS_CORR_K0_PARAM_INDEX;
+
+        let before = state.params.lens_correction.k0;
+        let action = handle_event(&mut state, &key_event(KeyCode::Right));
+        assert!(matches!(action, Some(ControlPanelAction::RequestDevelop(_))));
+        assert!(state.params.lens_correction.k0 > before);
+        assert!(state.params.lens_correction.enabled);
     }
 
     #[test]
@@ -1954,6 +2159,7 @@ mod tests {
         state.ui_state.control_tab = ControlTab::Params;
         state.control_panel_state.selected_param_index = COLOR_CAST_CURVE_PARAM_INDEX;
         state.control_panel_state.selected_color_cast_curve_point_index = 2;
+        state.control_panel_state.selected_color_cast_curve_field = ColorCastField::Amount;
         state.params.color_cast_curve.enabled = true;
 
         let before = state.params.color_cast_curve.amount[2];

@@ -1,6 +1,7 @@
 pub mod params;
 pub mod decode;
 pub mod export;
+pub mod opcode;
 pub mod save;
 pub mod xmp;
 

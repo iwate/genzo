@@ -1,7 +1,8 @@
 use crate::develop::params::{
-    ColorCastCurve, DevelopParams, EXPOSURE_RANGE, NOISE_REDUCTION_RANGE, ToneCurve,
+    ColorCastCurve, DevelopParams, EXPOSURE_RANGE, LensCorrection, NOISE_REDUCTION_RANGE, ToneCurve,
     WhiteBalance,
 };
+use crate::develop::opcode;
 use crate::develop::save;
 use crate::ui::{
     info_bar::ExifInfo,
@@ -104,6 +105,7 @@ pub struct DecodeResult {
     pub noise_reduction: u32,
     pub tone_curve: ToneCurve,
     pub color_cast_curve: ColorCastCurve,
+    pub lens_correction: LensCorrection,
 }
 
 struct LibRawHandle {
@@ -140,7 +142,17 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
     let c_path = CString::new(path_str)?;
 
     let handle = LibRawHandle::new()?;
-    let saved_params = save::load_params_from_dng(path).ok().flatten();
+    let mut saved_params = save::load_params_from_dng(path).ok().flatten();
+    if saved_params.is_none() {
+        if let Ok(raw) = std::fs::read(path) {
+            if let Some(lens) = opcode::parse_lens_correction_from_dng_bytes(&raw) {
+                let mut defaults = DevelopParams::default();
+                defaults.lens_correction = lens;
+                defaults.lens_correction.enabled = true;
+                saved_params = Some(defaults);
+            }
+        }
+    }
 
     check_libraw_error(unsafe { ffi::libraw_open_file(handle.as_ptr(), c_path.as_ptr()) })?;
     check_libraw_error(unsafe { ffi::libraw_unpack(handle.as_ptr()) })?;
@@ -164,12 +176,21 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
     if let Some(saved) = &saved_params {
         apply_tone_curve_postprocess(&mut image, &saved.tone_curve);
         apply_color_cast_curve_postprocess(&mut image, &saved.color_cast_curve);
+        apply_lens_correction_postprocess(&mut image, &saved.lens_correction);
     }
 
     let exif = extract_exif(handle.as_ptr());
     let (exposure, highlight_recovery, white_balance, noise_reduction) =
         extract_auto_adjust(handle.as_ptr());
-    let (exposure, highlight_recovery, white_balance, noise_reduction, tone_curve, color_cast_curve) =
+    let (
+        exposure,
+        highlight_recovery,
+        white_balance,
+        noise_reduction,
+        tone_curve,
+        color_cast_curve,
+        lens_correction,
+    ) =
         if let Some(saved) = saved_params {
             (
                 saved.exposure,
@@ -178,6 +199,7 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
                 saved.noise_reduction,
                 saved.tone_curve,
                 saved.color_cast_curve,
+                saved.lens_correction,
             )
         } else {
             (
@@ -187,6 +209,7 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
                 noise_reduction,
                 ToneCurve::default(),
                 ColorCastCurve::default(),
+                LensCorrection::default(),
             )
         };
     let metadata = extract_metadata(path).unwrap_or_default();
@@ -201,6 +224,7 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
         noise_reduction,
         tone_curve,
         color_cast_curve,
+        lens_correction,
     })
 }
 
@@ -233,6 +257,7 @@ pub fn decode_with_params(path: &Path, params: &DevelopParams) -> Result<DecodeR
 
     apply_tone_curve_postprocess(&mut image, &params.tone_curve);
     apply_color_cast_curve_postprocess(&mut image, &params.color_cast_curve);
+    apply_lens_correction_postprocess(&mut image, &params.lens_correction);
 
     // exif and metadata are already populated from the initial file-select decode;
     // skip the expensive re-read on every parameter change.
@@ -246,6 +271,7 @@ pub fn decode_with_params(path: &Path, params: &DevelopParams) -> Result<DecodeR
         noise_reduction: params.noise_reduction,
         tone_curve: params.tone_curve.clone(),
         color_cast_curve: params.color_cast_curve.clone(),
+        lens_correction: params.lens_correction.clone(),
     })
 }
 
@@ -283,6 +309,7 @@ pub fn decode_with_params_from_bytes(raw_bytes: &[u8], params: &DevelopParams) -
 
     apply_tone_curve_postprocess(&mut image, &params.tone_curve);
     apply_color_cast_curve_postprocess(&mut image, &params.color_cast_curve);
+    apply_lens_correction_postprocess(&mut image, &params.lens_correction);
 
     Ok(DecodeResult {
         image,
@@ -294,6 +321,7 @@ pub fn decode_with_params_from_bytes(raw_bytes: &[u8], params: &DevelopParams) -
         noise_reduction: params.noise_reduction,
         tone_curve: params.tone_curve.clone(),
         color_cast_curve: params.color_cast_curve.clone(),
+        lens_correction: params.lens_correction.clone(),
     })
 }
 
@@ -342,6 +370,7 @@ pub fn decode_for_export(path: &Path, params: &DevelopParams) -> Result<DecodeRe
 
     apply_tone_curve_postprocess(&mut image, &params.tone_curve);
     apply_color_cast_curve_postprocess(&mut image, &params.color_cast_curve);
+    apply_lens_correction_postprocess(&mut image, &params.lens_correction);
 
     let exif = extract_exif(handle.as_ptr());
     let metadata = extract_metadata(path).unwrap_or_default();
@@ -356,6 +385,7 @@ pub fn decode_for_export(path: &Path, params: &DevelopParams) -> Result<DecodeRe
         noise_reduction: params.noise_reduction,
         tone_curve: params.tone_curve.clone(),
         color_cast_curve: params.color_cast_curve.clone(),
+        lens_correction: params.lens_correction.clone(),
     })
 }
 
@@ -628,6 +658,134 @@ fn apply_color_cast_curve_postprocess(image: &mut DynamicImage, curve: &ColorCas
     }
 }
 
+fn apply_lens_correction_postprocess(image: &mut DynamicImage, correction: &LensCorrection) {
+    if correction.is_effectively_neutral() {
+        return;
+    }
+
+    match image {
+        DynamicImage::ImageRgb8(img) => {
+            let src = img.clone();
+            let w = src.width();
+            let h = src.height();
+            let max_dim = f64::from(w.max(h));
+            if max_dim <= 1.0 {
+                return;
+            }
+
+            let half_span = max_dim / 2.0;
+            let cx = (f64::from(w) - 1.0) / 2.0 + correction.cx * half_span;
+            let cy = (f64::from(h) - 1.0) / 2.0 + correction.cy * half_span;
+
+            for y in 0..h {
+                for x in 0..w {
+                    let nx = (f64::from(x) - cx) / half_span;
+                    let ny = (f64::from(y) - cy) / half_span;
+                    let r2 = nx * nx + ny * ny;
+                    let r4 = r2 * r2;
+                    let r6 = r4 * r2;
+                    let r8 = r4 * r4;
+                    let factor =
+                        1.0 + correction.k0 * r2 + correction.k1 * r4 + correction.k2 * r6 + correction.k3 * r8;
+                    let sx = cx + (nx * factor) * half_span;
+                    let sy = cy + (ny * factor) * half_span;
+                    img.put_pixel(x, y, sample_bilinear_u8(&src, sx, sy));
+                }
+            }
+        }
+        DynamicImage::ImageRgb16(img) => {
+            let src = img.clone();
+            let w = src.width();
+            let h = src.height();
+            let max_dim = f64::from(w.max(h));
+            if max_dim <= 1.0 {
+                return;
+            }
+
+            let half_span = max_dim / 2.0;
+            let cx = (f64::from(w) - 1.0) / 2.0 + correction.cx * half_span;
+            let cy = (f64::from(h) - 1.0) / 2.0 + correction.cy * half_span;
+
+            for y in 0..h {
+                for x in 0..w {
+                    let nx = (f64::from(x) - cx) / half_span;
+                    let ny = (f64::from(y) - cy) / half_span;
+                    let r2 = nx * nx + ny * ny;
+                    let r4 = r2 * r2;
+                    let r6 = r4 * r2;
+                    let r8 = r4 * r4;
+                    let factor =
+                        1.0 + correction.k0 * r2 + correction.k1 * r4 + correction.k2 * r6 + correction.k3 * r8;
+                    let sx = cx + (nx * factor) * half_span;
+                    let sy = cy + (ny * factor) * half_span;
+                    img.put_pixel(x, y, sample_bilinear_u16(&src, sx, sy));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn sample_bilinear_u8(src: &ImageBuffer<Rgb<u8>, Vec<u8>>, x: f64, y: f64) -> Rgb<u8> {
+    let w = src.width();
+    let h = src.height();
+    if x < 0.0 || y < 0.0 || x > f64::from(w - 1) || y > f64::from(h - 1) {
+        return Rgb([0, 0, 0]);
+    }
+
+    let x0 = x.floor() as u32;
+    let y0 = y.floor() as u32;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let tx = (x - f64::from(x0)) as f32;
+    let ty = (y - f64::from(y0)) as f32;
+
+    let p00 = src.get_pixel(x0, y0).0;
+    let p10 = src.get_pixel(x1, y0).0;
+    let p01 = src.get_pixel(x0, y1).0;
+    let p11 = src.get_pixel(x1, y1).0;
+
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let mut out = [0_u8; 3];
+    for c in 0..3 {
+        let top = lerp(p00[c] as f32, p10[c] as f32, tx);
+        let bot = lerp(p01[c] as f32, p11[c] as f32, tx);
+        let v = lerp(top, bot, ty).round().clamp(0.0, 255.0);
+        out[c] = v as u8;
+    }
+    Rgb(out)
+}
+
+fn sample_bilinear_u16(src: &ImageBuffer<Rgb<u16>, Vec<u16>>, x: f64, y: f64) -> Rgb<u16> {
+    let w = src.width();
+    let h = src.height();
+    if x < 0.0 || y < 0.0 || x > f64::from(w - 1) || y > f64::from(h - 1) {
+        return Rgb([0, 0, 0]);
+    }
+
+    let x0 = x.floor() as u32;
+    let y0 = y.floor() as u32;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let tx = (x - f64::from(x0)) as f32;
+    let ty = (y - f64::from(y0)) as f32;
+
+    let p00 = src.get_pixel(x0, y0).0;
+    let p10 = src.get_pixel(x1, y0).0;
+    let p01 = src.get_pixel(x0, y1).0;
+    let p11 = src.get_pixel(x1, y1).0;
+
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let mut out = [0_u16; 3];
+    for c in 0..3 {
+        let top = lerp(p00[c] as f32, p10[c] as f32, tx);
+        let bot = lerp(p01[c] as f32, p11[c] as f32, tx);
+        let v = lerp(top, bot, ty).round().clamp(0.0, 65535.0);
+        out[c] = v as u16;
+    }
+    Rgb(out)
+}
+
 fn interpolate_color_cast_amount(curve: &ColorCastCurve, x: f32) -> f32 {
     interpolate_linear_5(ColorCastCurve::FIXED_X, curve.amount, x, 0.0, 1.0)
 }
@@ -878,6 +1036,7 @@ mod tests {
             noise_reduction: 100,
             tone_curve: Default::default(),
             color_cast_curve: Default::default(),
+            lens_correction: Default::default(),
         };
         let result = decode_with_params(path, &params).expect("decode");
         // Result should reflect the applied params.
@@ -909,6 +1068,7 @@ mod tests {
             noise_reduction: 120,
             tone_curve: Default::default(),
             color_cast_curve: Default::default(),
+            lens_correction: Default::default(),
         };
 
         crate::develop::save::save_params_to_dng(tmp.path(), &params)

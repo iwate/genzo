@@ -505,6 +505,7 @@ impl App {
                     self.state.params.noise_reduction = decoded.noise_reduction;
                     self.state.params.tone_curve = decoded.tone_curve.clone();
                     self.state.params.color_cast_curve = decoded.color_cast_curve.clone();
+                    self.state.params.lens_correction = decoded.lens_correction.clone();
                     self.state.control_panel_state =
                         control_panel::ControlPanelState::new(&self.state.params);
                 }
@@ -1050,6 +1051,7 @@ mod tests {
                 noise_reduction: 20,
                 tone_curve: Default::default(),
                 color_cast_curve: color_cast_curve.clone(),
+                lens_correction: Default::default(),
             },
             source: DevelopSource::FileSelect,
         });

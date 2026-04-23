@@ -346,6 +346,7 @@ mod tests {
                 saturation: [0.5, 0.4, 0.3, 0.2, 0.1],
                 enabled: true,
             },
+            lens_correction: Default::default(),
         };
 
         save_params_to_dng(raw.path(), &params).expect("save");
@@ -426,6 +427,7 @@ mod tests {
             noise_reduction: 80,
             tone_curve: Default::default(),
             color_cast_curve: Default::default(),
+            lens_correction: Default::default(),
         };
 
         save_params_to_dng(tmp.path(), &first).expect("first save");

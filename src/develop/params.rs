@@ -76,6 +76,22 @@ pub const COLOR_CAST_CURVE_SATURATION_RANGE: ParamRange<f32> = ParamRange {
     large_step: 0.10,
 };
 
+pub const LENS_CORR_K_RANGE: ParamRange<f64> = ParamRange {
+    min: -2.0,
+    max: 2.0,
+    default: 0.0,
+    step: 0.001,
+    large_step: 0.01,
+};
+
+pub const LENS_CORR_CENTER_RANGE: ParamRange<f64> = ParamRange {
+    min: -1.0,
+    max: 1.0,
+    default: 0.0,
+    step: 0.001,
+    large_step: 0.01,
+};
+
 pub const JPEG_QUALITY_RANGE: ParamRange<u8> = ParamRange {
     min: 1,
     max: 100,
@@ -254,6 +270,47 @@ impl ColorCastCurve {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LensCorrection {
+    pub enabled: bool,
+    pub k0: f64,
+    pub k1: f64,
+    pub k2: f64,
+    pub k3: f64,
+    pub cx: f64,
+    pub cy: f64,
+}
+
+impl Default for LensCorrection {
+    fn default() -> Self {
+        Self::neutral()
+    }
+}
+
+impl LensCorrection {
+    pub fn neutral() -> Self {
+        Self {
+            enabled: false,
+            k0: LENS_CORR_K_RANGE.default,
+            k1: LENS_CORR_K_RANGE.default,
+            k2: LENS_CORR_K_RANGE.default,
+            k3: LENS_CORR_K_RANGE.default,
+            cx: LENS_CORR_CENTER_RANGE.default,
+            cy: LENS_CORR_CENTER_RANGE.default,
+        }
+    }
+
+    pub fn is_effectively_neutral(&self) -> bool {
+        !self.enabled
+            || (self.k0.abs() <= f64::EPSILON
+                && self.k1.abs() <= f64::EPSILON
+                && self.k2.abs() <= f64::EPSILON
+                && self.k3.abs() <= f64::EPSILON
+                && self.cx.abs() <= f64::EPSILON
+                && self.cy.abs() <= f64::EPSILON)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WhiteBalance {
     pub r: f32,
     pub g1: f32,
@@ -286,6 +343,8 @@ pub struct DevelopParams {
     pub tone_curve: ToneCurve,
     #[serde(default)]
     pub color_cast_curve: ColorCastCurve,
+    #[serde(default)]
+    pub lens_correction: LensCorrection,
 }
 
 fn default_exposure() -> f64 {
@@ -304,6 +363,10 @@ fn default_color_cast_curve() -> ColorCastCurve {
     ColorCastCurve::default()
 }
 
+fn default_lens_correction() -> LensCorrection {
+    LensCorrection::default()
+}
+
 impl Default for DevelopParams {
     fn default() -> Self {
         Self {
@@ -313,6 +376,7 @@ impl Default for DevelopParams {
             noise_reduction: default_noise_reduction(),
             tone_curve: ToneCurve::default(),
             color_cast_curve: default_color_cast_curve(),
+            lens_correction: default_lens_correction(),
         }
     }
 }
@@ -388,6 +452,28 @@ impl DevelopParams {
                 );
             }
         }
+
+        let clamp_k = |v: f64| {
+            if v.is_nan() || v.is_infinite() {
+                LENS_CORR_K_RANGE.default
+            } else {
+                v.clamp(LENS_CORR_K_RANGE.min, LENS_CORR_K_RANGE.max)
+            }
+        };
+        let clamp_center = |v: f64| {
+            if v.is_nan() || v.is_infinite() {
+                LENS_CORR_CENTER_RANGE.default
+            } else {
+                v.clamp(LENS_CORR_CENTER_RANGE.min, LENS_CORR_CENTER_RANGE.max)
+            }
+        };
+
+        self.lens_correction.k0 = clamp_k(self.lens_correction.k0);
+        self.lens_correction.k1 = clamp_k(self.lens_correction.k1);
+        self.lens_correction.k2 = clamp_k(self.lens_correction.k2);
+        self.lens_correction.k3 = clamp_k(self.lens_correction.k3);
+        self.lens_correction.cx = clamp_center(self.lens_correction.cx);
+        self.lens_correction.cy = clamp_center(self.lens_correction.cy);
     }
 }
 
@@ -410,6 +496,7 @@ mod tests {
         assert_eq!(params.color_cast_curve.amount, [0.0, 0.0, 0.0, 0.0, 0.0]);
         assert_eq!(params.color_cast_curve.saturation, [0.0, 0.0, 0.0, 0.0, 0.0]);
         assert!(!params.color_cast_curve.enabled);
+        assert_eq!(params.lens_correction, LensCorrection::neutral());
     }
 
     #[test]
@@ -428,6 +515,15 @@ mod tests {
                 amount: [0.30, 0.20, 0.10, 0.10, 0.20],
                 saturation: [0.50, 0.40, 0.30, 0.20, 0.10],
                 enabled: true,
+            },
+            lens_correction: LensCorrection {
+                enabled: true,
+                k0: 0.01,
+                k1: -0.02,
+                k2: 0.03,
+                k3: 0.04,
+                cx: -0.1,
+                cy: 0.2,
             },
         };
         let yaml = original.to_yaml().expect("serialize should work");
@@ -469,6 +565,15 @@ mod tests {
                 saturation: [-1.0, 0.2, 0.5, 2.0, f32::NAN],
                 enabled: true,
             },
+            lens_correction: LensCorrection {
+                enabled: true,
+                k0: -3.0,
+                k1: 3.0,
+                k2: f64::INFINITY,
+                k3: f64::NEG_INFINITY,
+                cx: -2.0,
+                cy: 2.0,
+            },
         };
         params.clamp_in_place();
         assert_eq!(params.exposure, EXPOSURE_RANGE.max);
@@ -487,6 +592,12 @@ mod tests {
         assert_eq!(params.color_cast_curve.saturation[2], 0.5);
         assert_eq!(params.color_cast_curve.saturation[3], 1.0);
         assert_eq!(params.color_cast_curve.saturation[4], 0.0);
+        assert_eq!(params.lens_correction.k0, LENS_CORR_K_RANGE.min);
+        assert_eq!(params.lens_correction.k1, LENS_CORR_K_RANGE.max);
+        assert_eq!(params.lens_correction.k2, LENS_CORR_K_RANGE.default);
+        assert_eq!(params.lens_correction.k3, LENS_CORR_K_RANGE.default);
+        assert_eq!(params.lens_correction.cx, LENS_CORR_CENTER_RANGE.min);
+        assert_eq!(params.lens_correction.cy, LENS_CORR_CENTER_RANGE.max);
     }
 
     #[test]
@@ -505,6 +616,15 @@ mod tests {
                 amount: [f32::NAN, f32::INFINITY, 0.5, f32::NEG_INFINITY, 0.3],
                 saturation: [f32::NAN, f32::INFINITY, 0.8, f32::NEG_INFINITY, 0.3],
                 enabled: true,
+            },
+            lens_correction: LensCorrection {
+                enabled: true,
+                k0: f64::NAN,
+                k1: f64::INFINITY,
+                k2: -0.5,
+                k3: f64::NEG_INFINITY,
+                cx: f64::NAN,
+                cy: f64::INFINITY,
             },
         };
         params.clamp_in_place();
@@ -531,6 +651,12 @@ mod tests {
         assert_eq!(params.color_cast_curve.saturation[2], 0.8);
         assert_eq!(params.color_cast_curve.saturation[3], 0.0);
         assert_eq!(params.color_cast_curve.saturation[4], 0.3);
+        assert_eq!(params.lens_correction.k0, LENS_CORR_K_RANGE.default);
+        assert_eq!(params.lens_correction.k1, LENS_CORR_K_RANGE.default);
+        assert_eq!(params.lens_correction.k2, -0.5);
+        assert_eq!(params.lens_correction.k3, LENS_CORR_K_RANGE.default);
+        assert_eq!(params.lens_correction.cx, LENS_CORR_CENTER_RANGE.default);
+        assert_eq!(params.lens_correction.cy, LENS_CORR_CENTER_RANGE.default);
     }
 
     #[test]

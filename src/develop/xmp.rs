@@ -6,6 +6,7 @@ pub const GENZO_XMP_NS: &str = "https://genzo.app/ns/1.0/";
 pub fn build_xmp_packet(params: &DevelopParams) -> String {
     let tc = &params.tone_curve;
     let cc = &params.color_cast_curve;
+    let lc = &params.lens_correction;
     format!(
         concat!(
             "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n",
@@ -30,7 +31,11 @@ pub fn build_xmp_packet(params: &DevelopParams) -> String {
             "genzo:ColorCastAmountP4=\"{cc_a4:.6}\" ",
             "genzo:ColorCastSaturationP0=\"{cc_s0:.6}\" genzo:ColorCastSaturationP1=\"{cc_s1:.6}\" ",
             "genzo:ColorCastSaturationP2=\"{cc_s2:.6}\" genzo:ColorCastSaturationP3=\"{cc_s3:.6}\" ",
-            "genzo:ColorCastSaturationP4=\"{cc_s4:.6}\" />\n",
+            "genzo:ColorCastSaturationP4=\"{cc_s4:.6}\" ",
+            "genzo:LensCorrEnabled=\"{lc_enabled}\" ",
+            "genzo:LensCorrK0=\"{lc_k0:.8}\" genzo:LensCorrK1=\"{lc_k1:.8}\" ",
+            "genzo:LensCorrK2=\"{lc_k2:.8}\" genzo:LensCorrK3=\"{lc_k3:.8}\" ",
+            "genzo:LensCorrCx=\"{lc_cx:.8}\" genzo:LensCorrCy=\"{lc_cy:.8}\" />\n",
             "  </rdf:RDF>\n",
             "</x:xmpmeta>\n",
             "<?xpacket end=\"w\"?>"
@@ -65,6 +70,13 @@ pub fn build_xmp_packet(params: &DevelopParams) -> String {
         cc_s2 = cc.saturation[2],
         cc_s3 = cc.saturation[3],
         cc_s4 = cc.saturation[4],
+        lc_enabled = lc.enabled,
+        lc_k0 = lc.k0,
+        lc_k1 = lc.k1,
+        lc_k2 = lc.k2,
+        lc_k3 = lc.k3,
+        lc_cx = lc.cx,
+        lc_cy = lc.cy,
     )
 }
 
@@ -172,6 +184,27 @@ pub fn parse_xmp_packet(xml: &str) -> Result<Option<DevelopParams>> {
         if let Some(value) = node.attribute((GENZO_XMP_NS, "ColorCastSaturationP4")) {
             params.color_cast_curve.saturation[4] = parse_attr(value, "ColorCastSaturationP4")?;
         }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "LensCorrEnabled")) {
+            params.lens_correction.enabled = parse_attr(value, "LensCorrEnabled")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "LensCorrK0")) {
+            params.lens_correction.k0 = parse_attr(value, "LensCorrK0")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "LensCorrK1")) {
+            params.lens_correction.k1 = parse_attr(value, "LensCorrK1")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "LensCorrK2")) {
+            params.lens_correction.k2 = parse_attr(value, "LensCorrK2")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "LensCorrK3")) {
+            params.lens_correction.k3 = parse_attr(value, "LensCorrK3")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "LensCorrCx")) {
+            params.lens_correction.cx = parse_attr(value, "LensCorrCx")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "LensCorrCy")) {
+            params.lens_correction.cy = parse_attr(value, "LensCorrCy")?;
+        }
         params.clamp_in_place();
         return Ok(Some(params));
     }
@@ -208,6 +241,15 @@ mod tests {
             noise_reduction: 50,
             tone_curve: Default::default(),
             color_cast_curve: Default::default(),
+            lens_correction: crate::develop::params::LensCorrection {
+                enabled: true,
+                k0: 0.01,
+                k1: -0.02,
+                k2: 0.0,
+                k3: 0.0,
+                cx: -0.1,
+                cy: 0.2,
+            },
         };
 
         let packet = build_xmp_packet(&params);

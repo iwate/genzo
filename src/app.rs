@@ -48,6 +48,7 @@ pub enum DevelopSource {
 pub enum AppCommand {
     SaveParams,
     ResetParams,
+    RotateClockwise,
     OpenExportModal(ExportFormat),
     ConfirmExport,
     ApplyImageProtocol(ImageProtocolSetting),
@@ -359,6 +360,14 @@ impl App {
                 return;
             }
 
+            // Ctrl+R: Rotate +90°
+            if matches!(key.code, KeyCode::Char('r'))
+                && key.modifiers.contains(KeyModifiers::CONTROL)
+            {
+                self.handle_app_command(AppCommand::RotateClockwise);
+                return;
+            }
+
             match key.code {
                 KeyCode::Tab => {
                     self.state.ui_state.focus = next_focus(self.state.ui_state.focus);
@@ -493,6 +502,7 @@ impl App {
                     self.state.params.highlight_recovery = decoded.highlight_recovery;
                     self.state.params.white_balance = decoded.white_balance.clone();
                     self.state.params.noise_reduction = decoded.noise_reduction;
+                    self.state.params.rotation = decoded.rotation;
                     self.state.params.tone_curve = decoded.tone_curve.clone();
                     self.state.params.color_cast_curve = decoded.color_cast_curve.clone();
                     self.state.params.lens_correction = decoded.lens_correction.clone();
@@ -777,6 +787,19 @@ impl App {
                     control_panel::ControlPanelState::new(&reset);
                 self.request_develop(reset);
             }
+            AppCommand::RotateClockwise => {
+                if self.state.selected_file.is_none() {
+                    self.state.ui_state.status_message =
+                        "Error: no file selected".to_string();
+                    return;
+                }
+
+                let next = (self.state.params.rotation + 1) % 4;
+                self.state.params.rotation = next;
+                self.request_develop(self.state.params.clone());
+                self.state.ui_state.status_message =
+                    format!("Rotated to {}°", u16::from(next) * 90);
+            }
             AppCommand::OpenExportModal(format) => {
                 export_modal::open_for_file(&mut self.state, format);
             }
@@ -919,7 +942,7 @@ mod tests {
     use super::*;
     use crate::develop::{params::ColorCastCurve, WhiteBalance};
     use image::DynamicImage;
-    use crossterm::event::{MouseButton, MouseEventKind};
+    use crossterm::event::{KeyEvent, MouseButton, MouseEventKind};
     use ratatui::layout::Rect;
     use ratatui_image::picker::Picker;
     use tokio::sync::mpsc::unbounded_channel;
@@ -1039,6 +1062,7 @@ mod tests {
                     g2: 1.0,
                 },
                 noise_reduction: 20,
+                rotation: 2,
                 tone_curve: Default::default(),
                 color_cast_curve: color_cast_curve.clone(),
                 lens_correction: Default::default(),
@@ -1047,5 +1071,34 @@ mod tests {
         });
 
         assert_eq!(app.state.params.color_cast_curve, color_cast_curve);
+        assert_eq!(app.state.params.rotation, 2);
+    }
+
+    #[tokio::test]
+    async fn rotate_command_cycles_rotation() {
+        let mut app = make_app();
+        app.state.selected_file = Some(PathBuf::from("tests/assets/img.dng"));
+
+        app.handle_app_command(AppCommand::RotateClockwise);
+        assert_eq!(app.state.params.rotation, 1);
+
+        app.handle_app_command(AppCommand::RotateClockwise);
+        app.handle_app_command(AppCommand::RotateClockwise);
+        app.handle_app_command(AppCommand::RotateClockwise);
+        assert_eq!(app.state.params.rotation, 0);
+    }
+
+    #[tokio::test]
+    async fn ctrl_r_shortcut_rotates_image() {
+        let mut app = make_app();
+        app.state.selected_file = Some(PathBuf::from("tests/assets/img.dng"));
+
+        app.handle_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('r'),
+            KeyModifiers::CONTROL,
+        )));
+
+        assert_eq!(app.state.params.rotation, 1);
+        assert_eq!(app.state.ui_state.status_message, "Rotated to 90°");
     }
 }

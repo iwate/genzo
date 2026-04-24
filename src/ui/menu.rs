@@ -259,6 +259,7 @@ enum MenuAction {
     Quit,
     Save,
     Reset,
+    Rotate,
     ExportJpeg,
     ExportPng,
     OpenSettings,
@@ -279,7 +280,7 @@ fn current_menu_items(menu: usize) -> Option<Vec<MenuItemSpec>> {
         ]),
         1 => Some(vec![
             MenuItemSpec { label: "Reset", enabled: true, action: Some(MenuAction::Reset) },
-            MenuItemSpec { label: "Rotate (+90°)", enabled: false, action: None },
+            MenuItemSpec { label: "Rotate (+90°)", enabled: true, action: Some(MenuAction::Rotate) },
         ]),
         2 => Some(vec![
             MenuItemSpec { label: "Zoom In", enabled: true, action: Some(MenuAction::ZoomIn) },
@@ -323,6 +324,9 @@ fn apply_selected_action(state: &mut AppState) {
         }
         Some(MenuAction::Reset) => {
             state.pending_command = Some(AppCommand::ResetParams);
+        }
+        Some(MenuAction::Rotate) => {
+            state.pending_command = Some(AppCommand::RotateClockwise);
         }
         Some(MenuAction::ZoomIn) => preview::zoom_in(state),
         Some(MenuAction::ZoomOut) => preview::zoom_out(state),
@@ -454,6 +458,23 @@ mod tests {
         assert!(state.ui_state.show_settings_modal);
         assert!(!state.ui_state.show_metadata_modal);
         assert!(!state.ui_state.show_preview_modal);
+        assert!(!state.ui_state.menu_state.open);
+    }
+
+    #[test]
+    fn rotate_menu_item_dispatches_rotate_command() {
+        let mut state = AppState::default();
+        state.ui_state.focus = PaneFocus::Menu;
+        state.ui_state.menu_state.open = true;
+        state.ui_state.menu_state.selected_menu = 1;
+        state.ui_state.menu_state.selected_item = 1;
+
+        handle_event(
+            &mut state,
+            &Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        );
+
+        assert!(matches!(state.pending_command, Some(AppCommand::RotateClockwise)));
         assert!(!state.ui_state.menu_state.open);
     }
 }

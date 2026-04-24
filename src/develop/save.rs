@@ -339,6 +339,7 @@ mod tests {
                 g2: 1.0,
             },
             noise_reduction: 50,
+            rotation: 1,
             tone_curve: Default::default(),
             color_cast_curve: ColorCastCurve {
                 hue_degrees: [200.0, 180.0, 40.0, 30.0, 20.0],
@@ -425,6 +426,7 @@ mod tests {
                 g2: 1.0,
             },
             noise_reduction: 80,
+            rotation: 3,
             tone_curve: Default::default(),
             color_cast_curve: Default::default(),
             lens_correction: Default::default(),

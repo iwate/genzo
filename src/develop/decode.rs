@@ -103,6 +103,7 @@ pub struct DecodeResult {
     pub highlight_recovery: i32,
     pub white_balance: WhiteBalance,
     pub noise_reduction: u32,
+    pub rotation: u8,
     pub tone_curve: ToneCurve,
     pub color_cast_curve: ColorCastCurve,
     pub lens_correction: LensCorrection,
@@ -187,6 +188,7 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
         highlight_recovery,
         white_balance,
         noise_reduction,
+        rotation,
         tone_curve,
         color_cast_curve,
         lens_correction,
@@ -197,6 +199,7 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
                 saved.highlight_recovery,
                 saved.white_balance,
                 saved.noise_reduction,
+                saved.rotation,
                 saved.tone_curve,
                 saved.color_cast_curve,
                 saved.lens_correction,
@@ -207,6 +210,7 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
                 highlight_recovery,
                 white_balance,
                 noise_reduction,
+                DevelopParams::default().rotation,
                 ToneCurve::default(),
                 ColorCastCurve::default(),
                 LensCorrection::default(),
@@ -222,6 +226,7 @@ pub fn decode(path: &Path) -> Result<DecodeResult> {
         highlight_recovery,
         white_balance,
         noise_reduction,
+        rotation,
         tone_curve,
         color_cast_curve,
         lens_correction,
@@ -269,6 +274,7 @@ pub fn decode_with_params(path: &Path, params: &DevelopParams) -> Result<DecodeR
         highlight_recovery: params.highlight_recovery,
         white_balance: params.white_balance.clone(),
         noise_reduction: params.noise_reduction,
+        rotation: params.rotation,
         tone_curve: params.tone_curve.clone(),
         color_cast_curve: params.color_cast_curve.clone(),
         lens_correction: params.lens_correction.clone(),
@@ -319,6 +325,7 @@ pub fn decode_with_params_from_bytes(raw_bytes: &[u8], params: &DevelopParams) -
         highlight_recovery: params.highlight_recovery,
         white_balance: params.white_balance.clone(),
         noise_reduction: params.noise_reduction,
+        rotation: params.rotation,
         tone_curve: params.tone_curve.clone(),
         color_cast_curve: params.color_cast_curve.clone(),
         lens_correction: params.lens_correction.clone(),
@@ -383,6 +390,7 @@ pub fn decode_for_export(path: &Path, params: &DevelopParams) -> Result<DecodeRe
         highlight_recovery: params.highlight_recovery,
         white_balance: params.white_balance.clone(),
         noise_reduction: params.noise_reduction,
+        rotation: params.rotation,
         tone_curve: params.tone_curve.clone(),
         color_cast_curve: params.color_cast_curve.clone(),
         lens_correction: params.lens_correction.clone(),
@@ -464,9 +472,19 @@ fn apply_develop_params(ptr: *mut ffi::libraw_data_t, params: &DevelopParams) {
 
     // Noise reduction.
     p.threshold = params.noise_reduction as f32;
+    p.user_flip = rotation_to_libraw_user_flip(params.rotation);
     // Preview: half-size (50% resolution) + bilinear demosaic for speed.
     p.half_size = 1;
     p.user_qual = 1; // 1 = bilinear
+}
+
+fn rotation_to_libraw_user_flip(rotation: u8) -> i32 {
+    match rotation % 4 {
+        0 => 0,
+        1 => 6,
+        2 => 3,
+        _ => 5,
+    }
 }
 
 fn extract_metadata(path: &Path) -> Result<Vec<MetadataEntry>> {
@@ -1020,6 +1038,7 @@ mod tests {
         assert_eq!(result.exposure, params.exposure);
         assert_eq!(result.highlight_recovery, params.highlight_recovery);
         assert_eq!(result.noise_reduction, params.noise_reduction);
+        assert_eq!(result.rotation, params.rotation);
     }
 
     #[test]
@@ -1034,6 +1053,7 @@ mod tests {
             highlight_recovery: 3,
             white_balance: WhiteBalance { r: 2.0, g1: 1.0, b: 1.5, g2: 1.0 },
             noise_reduction: 100,
+            rotation: 3,
             tone_curve: Default::default(),
             color_cast_curve: Default::default(),
             lens_correction: Default::default(),
@@ -1043,6 +1063,7 @@ mod tests {
         assert!((result.exposure - 1.0).abs() < 1e-9);
         assert_eq!(result.highlight_recovery, 3);
         assert_eq!(result.noise_reduction, 100);
+        assert_eq!(result.rotation, 3);
     }
 
     #[test]
@@ -1066,6 +1087,7 @@ mod tests {
             highlight_recovery: 4,
             white_balance: WhiteBalance { r: 2.2, g1: 1.0, b: 1.6, g2: 1.0 },
             noise_reduction: 120,
+            rotation: 2,
             tone_curve: Default::default(),
             color_cast_curve: Default::default(),
             lens_correction: Default::default(),
@@ -1079,6 +1101,16 @@ mod tests {
         assert_eq!(result.highlight_recovery, params.highlight_recovery);
         assert_eq!(result.noise_reduction, params.noise_reduction);
         assert_eq!(result.white_balance, params.white_balance);
+        assert_eq!(result.rotation, params.rotation);
+    }
+
+    #[test]
+    fn rotation_to_libraw_flip_mapping_is_expected() {
+        assert_eq!(rotation_to_libraw_user_flip(0), 0);
+        assert_eq!(rotation_to_libraw_user_flip(1), 6);
+        assert_eq!(rotation_to_libraw_user_flip(2), 3);
+        assert_eq!(rotation_to_libraw_user_flip(3), 5);
+        assert_eq!(rotation_to_libraw_user_flip(4), 0);
     }
 
     #[test]

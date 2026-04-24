@@ -43,6 +43,14 @@ pub const NOISE_REDUCTION_RANGE: ParamRange<u32> = ParamRange {
     large_step: 100,
 };
 
+pub const ROTATION_RANGE: ParamRange<u8> = ParamRange {
+    min: 0,
+    max: 3,
+    default: 0,
+    step: 1,
+    large_step: 1,
+};
+
 pub const TONE_CURVE_RANGE: ParamRange<f32> = ParamRange {
     min: 0.0,
     max: 1.0,
@@ -338,6 +346,8 @@ pub struct DevelopParams {
     pub white_balance: WhiteBalance,
     #[serde(default = "default_noise_reduction")]
     pub noise_reduction: u32,
+    #[serde(default = "default_rotation")]
+    pub rotation: u8,
     #[serde(default)]
     pub tone_curve: ToneCurve,
     #[serde(default)]
@@ -358,6 +368,10 @@ fn default_noise_reduction() -> u32 {
     NOISE_REDUCTION_RANGE.default
 }
 
+fn default_rotation() -> u8 {
+    ROTATION_RANGE.default
+}
+
 fn default_color_cast_curve() -> ColorCastCurve {
     ColorCastCurve::default()
 }
@@ -373,6 +387,7 @@ impl Default for DevelopParams {
             highlight_recovery: default_highlight_recovery(),
             white_balance: WhiteBalance::default(),
             noise_reduction: default_noise_reduction(),
+            rotation: default_rotation(),
             tone_curve: ToneCurve::default(),
             color_cast_curve: default_color_cast_curve(),
             lens_correction: default_lens_correction(),
@@ -407,6 +422,10 @@ impl DevelopParams {
         self.noise_reduction = self
             .noise_reduction
             .clamp(NOISE_REDUCTION_RANGE.min, NOISE_REDUCTION_RANGE.max);
+
+        self.rotation = self
+            .rotation
+            .clamp(ROTATION_RANGE.min, ROTATION_RANGE.max);
 
         // Clamp tone curve y-values to [0, 1]
         for y in &mut self.tone_curve.points {
@@ -479,6 +498,7 @@ mod tests {
         assert_eq!(params.highlight_recovery, 0);
         assert_eq!(params.white_balance, WhiteBalance { r: 1.0, g1: 1.0, b: 1.0, g2: 1.0 });
         assert_eq!(params.noise_reduction, 0);
+        assert_eq!(params.rotation, ROTATION_RANGE.default);
         assert_eq!(params.tone_curve, ToneCurve::default());
         assert_eq!(params.tone_curve.points, [0.0, 0.25, 0.5, 0.75, 1.0]);
         assert!(!params.tone_curve.enabled);
@@ -497,6 +517,7 @@ mod tests {
             highlight_recovery: -5,
             white_balance: WhiteBalance { r: 0.0, g1: 100.0, b: 1.0, g2: 1.0 },
             noise_reduction: 9999,
+            rotation: 255,
             tone_curve: ToneCurve {
                 points: [-0.5, 0.2, 0.5, 1.5, 2.0],
                 enabled: true,
@@ -523,6 +544,7 @@ mod tests {
         assert!((params.white_balance.r - WHITE_BALANCE_RANGE.min).abs() < 1e-5);
         assert!((params.white_balance.g1 - WHITE_BALANCE_RANGE.max).abs() < 1e-3);
         assert_eq!(params.noise_reduction, NOISE_REDUCTION_RANGE.max);
+        assert_eq!(params.rotation, ROTATION_RANGE.max);
         // Tone curve points should be clamped to [0, 1]
         assert_eq!(params.tone_curve.points[0], 0.0);
         assert_eq!(params.tone_curve.points[1], 0.2);
@@ -549,6 +571,7 @@ mod tests {
             highlight_recovery: 0,
             white_balance: WhiteBalance { r: f32::INFINITY, g1: 1.0, b: 1.0, g2: 1.0 },
             noise_reduction: 0,
+            rotation: 2,
             tone_curve: ToneCurve {
                 points: [f32::NAN, f32::INFINITY, 0.5, f32::NEG_INFINITY, 0.75],
                 enabled: true,
@@ -572,6 +595,7 @@ mod tests {
         params.clamp_in_place();
         assert_eq!(params.exposure, EXPOSURE_RANGE.default);
         assert_eq!(params.white_balance.r, WHITE_BALANCE_RANGE.default);
+        assert_eq!(params.rotation, 2);
         // NaN and Inf should become 0.5 (default for curve point)
         assert_eq!(params.tone_curve.points[0], 0.5);
         assert_eq!(params.tone_curve.points[1], 0.5);

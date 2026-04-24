@@ -18,6 +18,7 @@ pub fn build_xmp_packet(params: &DevelopParams) -> String {
             "genzo:WhiteBalanceR=\"{wb_r:.6}\" genzo:WhiteBalanceG1=\"{wb_g1:.6}\" ",
             "genzo:WhiteBalanceB=\"{wb_b:.6}\" genzo:WhiteBalanceG2=\"{wb_g2:.6}\" ",
             "genzo:NoiseReduction=\"{noise}\" ",
+            "genzo:Rotation=\"{rotation}\" ",
             "genzo:ToneCurveEnabled=\"{tc_enabled}\" ",
             "genzo:ToneCurveP0=\"{tc_p0:.6}\" genzo:ToneCurveP1=\"{tc_p1:.6}\" ",
             "genzo:ToneCurveP2=\"{tc_p2:.6}\" genzo:ToneCurveP3=\"{tc_p3:.6}\" ",
@@ -48,6 +49,7 @@ pub fn build_xmp_packet(params: &DevelopParams) -> String {
         wb_b = params.white_balance.b,
         wb_g2 = params.white_balance.g2,
         noise = params.noise_reduction,
+        rotation = params.rotation,
         tc_enabled = tc.enabled,
         tc_p0 = tc.points[0],
         tc_p1 = tc.points[1],
@@ -117,6 +119,9 @@ pub fn parse_xmp_packet(xml: &str) -> Result<Option<DevelopParams>> {
         }
         if let Some(value) = node.attribute((GENZO_XMP_NS, "NoiseReduction")) {
             params.noise_reduction = parse_attr(value, "NoiseReduction")?;
+        }
+        if let Some(value) = node.attribute((GENZO_XMP_NS, "Rotation")) {
+            params.rotation = parse_attr(value, "Rotation")?;
         }
         if let Some(value) = node.attribute((GENZO_XMP_NS, "ToneCurveEnabled")) {
             params.tone_curve.enabled = parse_attr(value, "ToneCurveEnabled")?;
@@ -239,6 +244,7 @@ mod tests {
                 g2: 1.0,
             },
             noise_reduction: 50,
+            rotation: 1,
             tone_curve: Default::default(),
             color_cast_curve: Default::default(),
             lens_correction: crate::develop::params::LensCorrection {

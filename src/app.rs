@@ -64,7 +64,6 @@ pub enum PaneFocus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlTab {
     Params,
-    Yaml,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,16 +361,7 @@ impl App {
 
             match key.code {
                 KeyCode::Tab => {
-                    // In ControlPanel, Tab switches Params/YAML instead of moving focus.
-                    if self.state.ui_state.focus == PaneFocus::ControlPanel {
-                        self.state.ui_state.control_tab =
-                            match self.state.ui_state.control_tab {
-                                ControlTab::Params => ControlTab::Yaml,
-                                ControlTab::Yaml => ControlTab::Params,
-                            };
-                    } else {
-                        self.state.ui_state.focus = next_focus(self.state.ui_state.focus);
-                    }
+                    self.state.ui_state.focus = next_focus(self.state.ui_state.focus);
                     return;
                 }
                 KeyCode::BackTab => {

@@ -1,4 +1,3 @@
-use color_eyre::eyre::Result;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -382,14 +381,6 @@ impl Default for DevelopParams {
 }
 
 impl DevelopParams {
-    pub fn to_yaml(&self) -> Result<String> {
-        Ok(serde_yaml::to_string(self)?)
-    }
-
-    pub fn from_yaml(yaml: &str) -> Result<Self> {
-        Ok(serde_yaml::from_str(yaml)?)
-    }
-
     pub fn clamp_in_place(&mut self) {
         if self.exposure.is_nan() || self.exposure.is_infinite() {
             self.exposure = EXPOSURE_RANGE.default;
@@ -497,55 +488,6 @@ mod tests {
         assert_eq!(params.color_cast_curve.saturation, [0.0, 0.0, 0.0, 0.0, 0.0]);
         assert!(!params.color_cast_curve.enabled);
         assert_eq!(params.lens_correction, LensCorrection::neutral());
-    }
-
-    #[test]
-    fn yaml_round_trip_works() {
-        let original = DevelopParams {
-            exposure: 0.5,
-            highlight_recovery: 2,
-            white_balance: WhiteBalance { r: 2.46, g1: 1.0, b: 1.74, g2: 1.0 },
-            noise_reduction: 0,
-            tone_curve: ToneCurve {
-                points: [0.0, 0.2, 0.6, 0.8, 1.0],
-                enabled: true,
-            },
-            color_cast_curve: ColorCastCurve {
-                hue_degrees: [190.0, 190.0, 30.0, 30.0, 30.0],
-                amount: [0.30, 0.20, 0.10, 0.10, 0.20],
-                saturation: [0.50, 0.40, 0.30, 0.20, 0.10],
-                enabled: true,
-            },
-            lens_correction: LensCorrection {
-                enabled: true,
-                k0: 0.01,
-                k1: -0.02,
-                k2: 0.03,
-                k3: 0.04,
-                cx: -0.1,
-                cy: 0.2,
-            },
-        };
-        let yaml = original.to_yaml().expect("serialize should work");
-        let decoded = DevelopParams::from_yaml(&yaml).expect("deserialize should work");
-        assert_eq!(original, decoded);
-    }
-
-    #[test]
-    fn yaml_partial_uses_defaults() {
-        let yaml = "exposure: 1.0\n";
-        let decoded = DevelopParams::from_yaml(yaml).expect("deserialize should work");
-        assert_eq!(decoded.exposure, 1.0);
-        assert_eq!(decoded.white_balance, WhiteBalance::default());
-        assert_eq!(decoded.noise_reduction, 0);
-        assert_eq!(decoded.tone_curve, ToneCurve::default());
-    }
-
-    #[test]
-    fn yaml_unknown_field_is_ignored() {
-        let yaml = "exposure: 0.1\nunknown_field: 42\n";
-        let decoded = DevelopParams::from_yaml(yaml).expect("deserialize should work");
-        assert_eq!(decoded.exposure, 0.1);
     }
 
     #[test]

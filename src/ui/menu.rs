@@ -280,7 +280,6 @@ fn current_menu_items(menu: usize) -> Option<Vec<MenuItemSpec>> {
         1 => Some(vec![
             MenuItemSpec { label: "Reset", enabled: true, action: Some(MenuAction::Reset) },
             MenuItemSpec { label: "Rotate (+90°)", enabled: false, action: None },
-            MenuItemSpec { label: "Import Params", enabled: false, action: None },
         ]),
         2 => Some(vec![
             MenuItemSpec { label: "Zoom In", enabled: true, action: Some(MenuAction::ZoomIn) },

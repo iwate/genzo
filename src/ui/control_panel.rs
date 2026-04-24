@@ -66,13 +66,6 @@ fn lens_correction_block_height() -> u16 {
 pub struct ControlPanelState {
     /// Index of the currently edited param (0=Exposure … 7=Tone Curve, 8=Color Cast Curve).
     pub selected_param_index: usize,
-    /// YAML editor text, stored as lines.
-    pub yaml_lines: Vec<String>,
-    pub yaml_cursor_row: usize,
-    pub yaml_cursor_col: usize,
-    /// True when the YAML buffer has unsaved edits not seen by Params tab.
-    pub yaml_dirty: bool,
-    pub last_yaml_error: Option<String>,
     /// Selected tone curve point index (0..4).
     pub selected_tone_curve_point_index: usize,
     /// Selected color-cast curve point index (0..4).
@@ -84,41 +77,15 @@ pub struct ControlPanelState {
 }
 
 impl ControlPanelState {
-    pub fn new(params: &DevelopParams) -> Self {
-        let lines = params_to_yaml_lines(params);
+    pub fn new(_params: &DevelopParams) -> Self {
         Self {
             selected_param_index: 0,
-            yaml_lines: lines,
-            yaml_cursor_row: 0,
-            yaml_cursor_col: 0,
-            yaml_dirty: false,
-            last_yaml_error: None,
             selected_tone_curve_point_index: 2,
             selected_color_cast_curve_point_index: 2,
             selected_color_cast_curve_field: ColorCastField::Hue,
             params_scroll_index: 0,
         }
     }
-
-    /// Regenerate the YAML buffer from params (called when Params tab changes a value).
-    pub fn sync_yaml_from_params(&mut self, params: &DevelopParams) {
-        self.yaml_lines = params_to_yaml_lines(params);
-        self.yaml_dirty = false;
-        self.last_yaml_error = None;
-    }
-
-    fn yaml_as_string(&self) -> String {
-        self.yaml_lines.join("\n")
-    }
-}
-
-fn params_to_yaml_lines(params: &DevelopParams) -> Vec<String> {
-    params
-        .to_yaml()
-        .unwrap_or_default()
-        .lines()
-        .map(|l| l.to_string())
-        .collect()
 }
 
 fn block_specs() -> [(ParamBlockKind, u16); 7] {
@@ -234,20 +201,11 @@ pub fn render(frame: &mut Frame, state: &AppState, area: Rect) {
         return;
     }
 
-    // ── Tab header ──────────────────────────────────────────────────────────
-    let tab_style = |active: bool| {
-        if active {
-            Style::default().add_modifier(Modifier::BOLD).fg(Color::White)
-        } else {
-            Style::default().fg(Color::DarkGray)
-        }
-    };
-    let params_active = state.ui_state.control_tab == ControlTab::Params;
-    let tab_line = Line::from(vec![
-        Span::styled(" [Params] ", tab_style(params_active)),
-        Span::raw(" │ "),
-        Span::styled(" YAML ", tab_style(!params_active)),
-    ]);
+    // ── Header ──────────────────────────────────────────────────────────────
+    let tab_line = Line::from(vec![Span::styled(
+        " [Params] ",
+        Style::default().add_modifier(Modifier::BOLD).fg(Color::White),
+    )]);
     frame.render_widget(
         Paragraph::new(tab_line),
         Rect::new(inner.x, inner.y, inner.width, 1),
@@ -258,10 +216,7 @@ pub fn render(frame: &mut Frame, state: &AppState, area: Rect) {
     }
 
     let content = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
-    match state.ui_state.control_tab {
-        ControlTab::Params => render_params_tab(frame, state, content),
-        ControlTab::Yaml => render_yaml_tab(frame, state, content),
-    }
+    render_params_tab(frame, state, content)
 }
 
 // ── Params tab ──────────────────────────────────────────────────────────────
@@ -843,82 +798,13 @@ fn hsl_degrees_to_rgb(hue_degrees: f32, saturation: f32, lightness: f32) -> (u8,
     )
 }
 
-// ── YAML tab ─────────────────────────────────────────────────────────────────
-
-fn render_yaml_tab(frame: &mut Frame, state: &AppState, area: Rect) {
-    let cp = &state.control_panel_state;
-    if area.height == 0 || area.width == 0 {
-        return;
-    }
-
-    // If there's an error, show it at the bottom.
-    let (text_area, err_area) = if cp.last_yaml_error.is_some() && area.height > 2 {
-        let ta = Rect::new(area.x, area.y, area.width, area.height - 1);
-        let ea = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
-        (ta, Some(ea))
-    } else {
-        (area, None)
-    };
-
-    // Render lines with cursor
-    let cursor_row = cp.yaml_cursor_row;
-    let cursor_col = cp.yaml_cursor_col;
-    let focused = state.ui_state.focus == PaneFocus::ControlPanel
-        && state.ui_state.control_tab == ControlTab::Yaml;
-
-    let lines: Vec<Line> = cp
-        .yaml_lines
-        .iter()
-        .enumerate()
-        .take(text_area.height as usize)
-        .map(|(row, line)| {
-            if focused && row == cursor_row {
-                // Insert a visual cursor character.
-                let col = cursor_col.min(line.len());
-                let before = &line[..col];
-                let after = &line[col..];
-                Line::from(vec![
-                    Span::raw(before.to_string()),
-                    Span::styled("│", Style::default().fg(Color::Cyan)),
-                    Span::raw(after.to_string()),
-                ])
-            } else {
-                Line::from(line.clone())
-            }
-        })
-        .collect();
-
-    frame.render_widget(Paragraph::new(lines), text_area);
-
-    if let Some(ea) = err_area {
-        let err_msg = cp
-            .last_yaml_error
-            .as_deref()
-            .unwrap_or("");
-        let err_line = Line::from(Span::styled(
-            format!(" Error: {} ", err_msg),
-            Style::default().fg(Color::Red),
-        ));
-        frame.render_widget(Paragraph::new(err_line), ea);
-    }
-}
-
 // ─── Event handling ──────────────────────────────────────────────────────────
 
 pub fn handle_event(
     state: &mut AppState,
     event: &Event,
 ) -> Option<ControlPanelAction> {
-    match state.ui_state.control_tab {
-        ControlTab::Params => handle_params_event(state, event),
-        ControlTab::Yaml => {
-            let Event::Key(key) = event else { return None };
-            if key.kind != KeyEventKind::Press {
-                return None;
-            }
-            handle_yaml_event(state, key)
-        }
-    }
+    handle_params_event(state, event)
 }
 
 fn handle_params_event(
@@ -1048,7 +934,6 @@ fn handle_params_event(
                         Direction::Up,
                     );
                     if changed {
-                        state.control_panel_state.sync_yaml_from_params(&state.params);
                         Some(ControlPanelAction::RequestDevelop(state.params.clone()))
                     } else {
                         None
@@ -1065,7 +950,6 @@ fn handle_params_event(
                         Direction::Down,
                     );
                     if changed {
-                        state.control_panel_state.sync_yaml_from_params(&state.params);
                         Some(ControlPanelAction::RequestDevelop(state.params.clone()))
                     } else {
                         None
@@ -1080,7 +964,6 @@ fn handle_params_event(
                         state.control_panel_state.selected_tone_curve_point_index,
                         state.control_panel_state.selected_color_cast_curve_point_index,
                     );
-                    state.control_panel_state.sync_yaml_from_params(&state.params);
                     Some(ControlPanelAction::RequestDevelop(state.params.clone()))
                 }
 
@@ -1106,7 +989,6 @@ fn handle_params_event(
                     state.params.color_cast_curve.saturation[point_idx] = v;
                     state.params.color_cast_curve.enabled = true;
                     if (v - old).abs() > f32::EPSILON {
-                        state.control_panel_state.sync_yaml_from_params(&state.params);
                         return Some(ControlPanelAction::RequestDevelop(state.params.clone()));
                     }
                     None
@@ -1134,7 +1016,6 @@ fn handle_params_event(
                     state.params.color_cast_curve.saturation[point_idx] = v;
                     state.params.color_cast_curve.enabled = true;
                     if (v - old).abs() > f32::EPSILON {
-                        state.control_panel_state.sync_yaml_from_params(&state.params);
                         return Some(ControlPanelAction::RequestDevelop(state.params.clone()));
                     }
                     None
@@ -1160,7 +1041,6 @@ fn handle_params_event(
                     state.params.color_cast_curve.hue_degrees[point_idx] = v;
                     state.params.color_cast_curve.enabled = true;
                     if (v - old).abs() > f32::EPSILON {
-                        state.control_panel_state.sync_yaml_from_params(&state.params);
                         return Some(ControlPanelAction::RequestDevelop(state.params.clone()));
                     }
                     None
@@ -1186,7 +1066,6 @@ fn handle_params_event(
                     state.params.color_cast_curve.hue_degrees[point_idx] = v;
                     state.params.color_cast_curve.enabled = true;
                     if (v - old).abs() > f32::EPSILON {
-                        state.control_panel_state.sync_yaml_from_params(&state.params);
                         return Some(ControlPanelAction::RequestDevelop(state.params.clone()));
                     }
                     None
@@ -1221,7 +1100,6 @@ fn handle_params_event(
                 let changed = set_tone_curve_point_from_ratio(&mut state.params, point_idx, ratio);
                 if changed {
                     state.params.tone_curve.enabled = true;
-                    state.control_panel_state.sync_yaml_from_params(&state.params);
                     return Some(ControlPanelAction::RequestDevelop(state.params.clone()));
                 }
                 return None;
@@ -1248,7 +1126,6 @@ fn handle_params_event(
                 };
                 if changed {
                     state.params.color_cast_curve.enabled = true;
-                    state.control_panel_state.sync_yaml_from_params(&state.params);
                     return Some(ControlPanelAction::RequestDevelop(state.params.clone()));
                 }
                 return None;
@@ -1261,7 +1138,6 @@ fn handle_params_event(
             state.control_panel_state.selected_param_index = idx;
             let changed = set_param_from_ratio(&mut state.params, idx, ratio);
             if changed {
-                state.control_panel_state.sync_yaml_from_params(&state.params);
                 Some(ControlPanelAction::RequestDevelop(state.params.clone()))
             } else {
                 None
@@ -1609,153 +1485,6 @@ fn set_color_cast_curve_saturation_from_ratio(
     (params.color_cast_curve.saturation[point_idx] - old).abs() > f32::EPSILON
 }
 
-fn handle_yaml_event(
-    state: &mut AppState,
-    key: &crossterm::event::KeyEvent,
-) -> Option<ControlPanelAction> {
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    let alt = key.modifiers.contains(KeyModifiers::ALT);
-    let cp = &mut state.control_panel_state;
-
-    match key.code {
-        // Apply: Ctrl+Enter
-        KeyCode::Enter if ctrl => {
-            let yaml = cp.yaml_as_string();
-            match DevelopParams::from_yaml(&yaml) {
-                Ok(mut new_params) => {
-                    new_params.clamp_in_place();
-                    cp.last_yaml_error = None;
-                    cp.yaml_dirty = false;
-                    state.params = new_params.clone();
-                    return Some(ControlPanelAction::RequestDevelop(new_params));
-                }
-                Err(e) => {
-                    cp.last_yaml_error = Some(e.to_string());
-                    return None;
-                }
-            }
-        }
-
-        // Format: Alt+Enter — replace buffer with formatted params
-        KeyCode::Enter if alt => {
-            cp.sync_yaml_from_params(&state.params);
-            return None;
-        }
-
-        // Normal enter: insert newline
-        KeyCode::Enter => {
-            let row = cp.yaml_cursor_row.min(cp.yaml_lines.len());
-            let col = if row < cp.yaml_lines.len() {
-                cp.yaml_cursor_col.min(cp.yaml_lines[row].len())
-            } else {
-                0
-            };
-            let rest = if row < cp.yaml_lines.len() {
-                cp.yaml_lines[row].split_off(col)
-            } else {
-                String::new()
-            };
-            cp.yaml_lines.insert(row + 1, rest);
-            cp.yaml_cursor_row = row + 1;
-            cp.yaml_cursor_col = 0;
-            cp.yaml_dirty = true;
-        }
-
-        // Backspace
-        KeyCode::Backspace => {
-            let row = cp.yaml_cursor_row.min(cp.yaml_lines.len().saturating_sub(1));
-            let col = cp.yaml_cursor_col;
-            if col > 0 {
-                let line = &mut cp.yaml_lines[row];
-                if col <= line.len() {
-                    line.remove(col - 1);
-                    cp.yaml_cursor_col -= 1;
-                }
-            } else if row > 0 {
-                // Merge with previous line
-                let cur = cp.yaml_lines.remove(row);
-                let prev_len = cp.yaml_lines[row - 1].len();
-                cp.yaml_lines[row - 1].push_str(&cur);
-                cp.yaml_cursor_row -= 1;
-                cp.yaml_cursor_col = prev_len;
-            }
-            cp.yaml_dirty = true;
-        }
-
-        // Delete
-        KeyCode::Delete => {
-            let row = cp.yaml_cursor_row.min(cp.yaml_lines.len().saturating_sub(1));
-            let col = cp.yaml_cursor_col;
-            let line_len = cp.yaml_lines.get(row).map(|l| l.len()).unwrap_or(0);
-            if col < line_len {
-                cp.yaml_lines[row].remove(col);
-            } else if row + 1 < cp.yaml_lines.len() {
-                let next = cp.yaml_lines.remove(row + 1);
-                cp.yaml_lines[row].push_str(&next);
-            }
-            cp.yaml_dirty = true;
-        }
-
-        // Arrow keys
-        KeyCode::Left => {
-            let row = cp.yaml_cursor_row;
-            if cp.yaml_cursor_col > 0 {
-                cp.yaml_cursor_col -= 1;
-            } else if row > 0 {
-                cp.yaml_cursor_row -= 1;
-                cp.yaml_cursor_col = cp.yaml_lines[row - 1].len();
-            }
-        }
-        KeyCode::Right => {
-            let row = cp.yaml_cursor_row.min(cp.yaml_lines.len().saturating_sub(1));
-            let len = cp.yaml_lines.get(row).map(|l| l.len()).unwrap_or(0);
-            if cp.yaml_cursor_col < len {
-                cp.yaml_cursor_col += 1;
-            } else if row + 1 < cp.yaml_lines.len() {
-                cp.yaml_cursor_row += 1;
-                cp.yaml_cursor_col = 0;
-            }
-        }
-        KeyCode::Up => {
-            if cp.yaml_cursor_row > 0 {
-                cp.yaml_cursor_row -= 1;
-                let len = cp.yaml_lines[cp.yaml_cursor_row].len();
-                cp.yaml_cursor_col = cp.yaml_cursor_col.min(len);
-            }
-        }
-        KeyCode::Down => {
-            if cp.yaml_cursor_row + 1 < cp.yaml_lines.len() {
-                cp.yaml_cursor_row += 1;
-                let len = cp.yaml_lines[cp.yaml_cursor_row].len();
-                cp.yaml_cursor_col = cp.yaml_cursor_col.min(len);
-            }
-        }
-        KeyCode::Home => {
-            cp.yaml_cursor_col = 0;
-        }
-        KeyCode::End => {
-            let row = cp.yaml_cursor_row.min(cp.yaml_lines.len().saturating_sub(1));
-            cp.yaml_cursor_col = cp.yaml_lines.get(row).map(|l| l.len()).unwrap_or(0);
-        }
-
-        // Character input
-        KeyCode::Char(c) if !ctrl && !alt => {
-            let row = cp.yaml_cursor_row;
-            if row >= cp.yaml_lines.len() {
-                cp.yaml_lines.push(String::new());
-            }
-            let col = cp.yaml_cursor_col.min(cp.yaml_lines[row].len());
-            cp.yaml_lines[row].insert(col, c);
-            cp.yaml_cursor_col = col + 1;
-            cp.yaml_dirty = true;
-        }
-
-        _ => {}
-    }
-
-    None
-}
-
 // ─── Param adjustment helpers ────────────────────────────────────────────────
 
 #[derive(Clone, Copy)]
@@ -1957,10 +1686,6 @@ mod tests {
         Event::Key(crossterm::event::KeyEvent::new(code, KeyModifiers::SHIFT))
     }
 
-    fn key_ctrl(code: KeyCode) -> Event {
-        Event::Key(crossterm::event::KeyEvent::new(code, KeyModifiers::CONTROL))
-    }
-
     fn mouse_left_down(column: u16, row: u16) -> Event {
         Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
@@ -2050,46 +1775,6 @@ mod tests {
 
         handle_event(&mut state, &key_event(KeyCode::Char('0')));
         assert_eq!(state.params.exposure, EXPOSURE_RANGE.default);
-    }
-
-    #[test]
-    fn yaml_ctrl_enter_applies_valid_yaml() {
-        let mut state = make_state();
-        state.ui_state.focus = PaneFocus::ControlPanel;
-        state.ui_state.control_tab = ControlTab::Yaml;
-
-        let yaml = "exposure: 1.5\nhighlight_recovery: 3\nwhite_balance:\n  r: 2.0\n  g1: 1.0\n  b: 1.5\n  g2: 1.0\nnoise_reduction: 0\n";
-        state.control_panel_state.yaml_lines = yaml.lines().map(|l| l.to_string()).collect();
-
-        let action = handle_event(&mut state, &key_ctrl(KeyCode::Enter));
-        assert!(matches!(action, Some(ControlPanelAction::RequestDevelop(_))));
-        assert!((state.params.exposure - 1.5).abs() < 1e-9);
-        assert!(state.control_panel_state.last_yaml_error.is_none());
-    }
-
-    #[test]
-    fn yaml_ctrl_enter_invalid_yaml_shows_error() {
-        let mut state = make_state();
-        state.ui_state.focus = PaneFocus::ControlPanel;
-        state.ui_state.control_tab = ControlTab::Yaml;
-
-        state.control_panel_state.yaml_lines = vec!["exposure: [bad yaml".to_string()];
-        let action = handle_event(&mut state, &key_ctrl(KeyCode::Enter));
-        assert!(action.is_none());
-        assert!(state.control_panel_state.last_yaml_error.is_some());
-    }
-
-    #[test]
-    fn yaml_params_sync_on_change() {
-        let mut state = make_state();
-        state.ui_state.focus = PaneFocus::ControlPanel;
-        state.ui_state.control_tab = ControlTab::Params;
-        state.control_panel_state.selected_param_index = 0;
-
-        handle_event(&mut state, &key_event(KeyCode::Right));
-        // YAML buffer should reflect the updated exposure
-        let yaml_str = state.control_panel_state.yaml_as_string();
-        assert!(yaml_str.contains("exposure:"));
     }
 
     #[test]

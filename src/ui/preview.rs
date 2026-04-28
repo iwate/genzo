@@ -12,7 +12,7 @@ use ratatui::{
 };
 use ratatui_image::{
 	FilterType, Image, Resize, StatefulImage,
-	picker::Picker,
+	picker::{Picker, ProtocolType},
 	protocol::Protocol,
 	thread::{ResizeRequest, ThreadProtocol},
 };
@@ -45,15 +45,23 @@ pub fn render(frame: &mut Frame, state: &mut AppState, area: Option<Rect>) {
 	state.ui_state.preview_content_area = Some(content_area);
 	frame.render_widget(block, area);
 
-	if let (Some(image), Some((font_w, font_h))) = (&state.raw_image, state.font_size) {
-		let container_px_w = (content_area.width as u32).saturating_mul(font_w as u32);
-		let container_px_h = (content_area.height as u32).saturating_mul(font_h as u32);
+	if let Some(image) = &state.raw_image {
+		let protocol_type = state
+			.image_protocol
+			.effective_protocol(state.detected_protocol);
+		let (container_px_w, container_px_h) = logical_container_size(
+			content_area,
+			state.font_size,
+			protocol_type,
+		);
 		let img_w = image.width().max(1);
 		let img_h = image.height().max(1);
-		let width_ratio = (container_px_w.saturating_mul(100)) / img_w;
-		let height_ratio = (container_px_h.saturating_mul(100)) / img_h;
-		let actual_ratio = width_ratio.min(height_ratio).max(MIN_ZOOM_PERCENT as u32) as u16;
-		state.ui_state.fit_zoom_ratio = Some(actual_ratio);
+		state.ui_state.fit_zoom_ratio = Some(compute_fit_zoom_ratio(
+			container_px_w,
+			container_px_h,
+			img_w,
+			img_h,
+		));
 	}
 
 	let fit_ratio = state.ui_state.fit_zoom_ratio.unwrap_or(100);
@@ -66,13 +74,13 @@ pub fn render(frame: &mut Frame, state: &mut AppState, area: Option<Rect>) {
 		}
 	}
 
-	if state.fit_transitioning && zoom <= fit_ratio {
+	if state.fit_transitioning && zoom <= fit_ratio && state.preview_protocol.is_none() {
 		if let Some(cache) = &state.zoom_protocol_cache {
-			// Fit mode transition: keep last cache visible to avoid one-frame blanking.
+			// Fallback only when no preview protocol is available yet.
 			frame.render_widget(Image::new(&cache.protocol), content_area);
 			return;
 		}
-		// No cache yet (e.g. very first frame): preserve previous frame content.
+		// No protocol and no cache yet: preserve previous frame content.
 		return;
 	}
 
@@ -109,16 +117,15 @@ pub fn build_zoom_protocol(
 	picker: &Picker,
 	content_area: Rect,
 	zoom_percent: u16,
-	font_w: u16,
-	font_h: u16,
+	font_size: Option<(u16, u16)>,
+	protocol_type: ProtocolType,
 	anchor_permille: (u16, u16),
 ) -> Option<Protocol> {
 	if zoom_percent == 0 {
 		return None;
 	}
 
-	let container_px_w = (content_area.width as u32).saturating_mul(font_w as u32).max(1);
-	let container_px_h = (content_area.height as u32).saturating_mul(font_h as u32).max(1);
+	let (container_px_w, container_px_h) = logical_container_size(content_area, font_size, protocol_type);
 	let img_w = image.width().max(1);
 	let img_h = image.height().max(1);
 
@@ -130,11 +137,12 @@ pub fn build_zoom_protocol(
 		zoom_percent,
 		anchor_permille,
 	);
+	let (dst_w, dst_h) = fit_size_preserve_aspect(source_w, source_h, container_px_w, container_px_h);
 
 	let mut resizer = Resizer::new();
 	let resize_opts = ResizeOptions::new().crop(source_x.into(), source_y.into(), source_w.into(), source_h.into());
 	let pixel_type = image.pixel_type().unwrap();
-	let mut dst_image = FirImage::new(container_px_w, container_px_h, pixel_type);
+	let mut dst_image = FirImage::new(dst_w, dst_h, pixel_type);
 	resizer
 		.resize(image, &mut dst_image, &resize_opts)
 		.expect("resize failed");
@@ -142,7 +150,9 @@ pub fn build_zoom_protocol(
 	let scaled = fir_to_dynamic_image(dst_image, Some(pixel_type)).unwrap();
 
 	picker
-		.new_protocol(scaled, content_area, Resize::Fit(Some(FilterType::Triangle)))
+		// `scaled` is already cropped/resized to the intended zoom output.
+		// Using `Fit` here can shrink it a second time, especially for Halfblocks.
+		.new_protocol(scaled, content_area, Resize::Scale(Some(FilterType::Triangle)))
 		.ok()
 }
 
@@ -246,12 +256,16 @@ fn next_zoom_in(state: &AppState) -> ZoomLevel {
 }
 
 fn next_zoom_out(state: &AppState) -> ZoomLevel {
+	let fit_ratio = state.ui_state.fit_zoom_ratio.unwrap_or(100);
 	let current = match state.ui_state.zoom {
-		ZoomLevel::Fit => state.ui_state.fit_zoom_ratio.unwrap_or(100),
+		ZoomLevel::Fit => fit_ratio,
 		ZoomLevel::Percent(p) => p,
 	};
-	let next = current.saturating_sub(ZOOM_STEP_PERCENT).max(MIN_ZOOM_PERCENT);
-	let fit_ratio = state.ui_state.fit_zoom_ratio.unwrap_or(100);
+	if current <= fit_ratio {
+		return ZoomLevel::Fit;
+	}
+	let min_zoom = MIN_ZOOM_PERCENT.min(fit_ratio.max(1));
+	let next = current.saturating_sub(ZOOM_STEP_PERCENT).max(min_zoom);
 	if next <= fit_ratio {
 		ZoomLevel::Fit
 	} else {
@@ -337,12 +351,13 @@ fn anchored_center_for_next_zoom(
 			/ ANCHOR_SCALE as u64) as u32,
 	);
 
-	let next_w = ((container_px_w as u64).saturating_mul(100) / next_zoom_percent as u64)
-		.max(1)
-		.min(img_w as u64) as u32;
-	let next_h = ((container_px_h as u64).saturating_mul(100) / next_zoom_percent as u64)
-		.max(1)
-		.min(img_h as u64) as u32;
+	let (next_w, next_h) = zoom_source_size(
+		img_w,
+		img_h,
+		container_px_w,
+		container_px_h,
+		next_zoom_percent,
+	);
 
 	let offset_x = (((next_w.saturating_sub(1)) as u64)
 		.saturating_mul(cursor_permille.0 as u64)
@@ -391,18 +406,51 @@ pub fn zoom_in(state: &mut AppState) {
 }
 
 pub fn zoom_out(state: &mut AppState) {
+	let fit_ratio = state.ui_state.fit_zoom_ratio.unwrap_or(100);
 	let current = match state.ui_state.zoom {
-		ZoomLevel::Fit => state.ui_state.fit_zoom_ratio.unwrap_or(100),
+		ZoomLevel::Fit => fit_ratio,
 		ZoomLevel::Percent(p) => p,
 	};
-	let next = current.saturating_sub(ZOOM_STEP_PERCENT).max(MIN_ZOOM_PERCENT);
-	let fit_ratio = state.ui_state.fit_zoom_ratio.unwrap_or(100);
+	if current <= fit_ratio {
+		state.ui_state.zoom = ZoomLevel::Fit;
+		state.ui_state.status_message = "Zoom: Fit".to_string();
+		return;
+	}
+	let min_zoom = MIN_ZOOM_PERCENT.min(fit_ratio.max(1));
+	let next = current.saturating_sub(ZOOM_STEP_PERCENT).max(min_zoom);
 	if next <= fit_ratio {
 		state.ui_state.zoom = ZoomLevel::Fit;
 		state.ui_state.status_message = "Zoom: Fit".to_string();
 	} else {
 		state.ui_state.zoom = ZoomLevel::Percent(next);
 		state.ui_state.status_message = format!("Zoom: {}%", next);
+	}
+}
+
+fn compute_fit_zoom_ratio(container_px_w: u32, container_px_h: u32, img_w: u32, img_h: u32) -> u16 {
+	let width_ratio = (container_px_w.max(1).saturating_mul(100)) / img_w.max(1);
+	let height_ratio = (container_px_h.max(1).saturating_mul(100)) / img_h.max(1);
+	width_ratio.min(height_ratio).max(1).min(u16::MAX as u32) as u16
+}
+
+fn logical_container_size(
+	content_area: Rect,
+	font_size: Option<(u16, u16)>,
+	protocol_type: ProtocolType,
+) -> (u32, u32) {
+	match protocol_type {
+		// Halfblocks represents 2 vertical subpixels per cell.
+		ProtocolType::Halfblocks => (
+			content_area.width.max(1) as u32,
+			(content_area.height.max(1) as u32).saturating_mul(2),
+		),
+		ProtocolType::Sixel | ProtocolType::Kitty | ProtocolType::Iterm2 => {
+			let (font_w, font_h) = font_size.unwrap_or((1, 1));
+			(
+				(content_area.width.max(1) as u32).saturating_mul(font_w.max(1) as u32),
+				(content_area.height.max(1) as u32).saturating_mul(font_h.max(1) as u32),
+			)
+		}
 	}
 }
 
@@ -499,12 +547,13 @@ fn zoom_source_rect(
 	zoom_percent: u16,
 	anchor_permille: (u16, u16),
 ) -> (u32, u32, u32, u32) {
-	let source_w = ((container_px_w as u64).saturating_mul(100) / zoom_percent as u64)
-		.max(1)
-		.min(img_w as u64) as u32;
-	let source_h = ((container_px_h as u64).saturating_mul(100) / zoom_percent as u64)
-		.max(1)
-		.min(img_h as u64) as u32;
+	let (source_w, source_h) = zoom_source_size(
+		img_w,
+		img_h,
+		container_px_w,
+		container_px_h,
+		zoom_percent,
+	);
 
 	let anchor_x = anchor_permille.0.min(ANCHOR_SCALE) as u64;
 	let anchor_y = anchor_permille.1.min(ANCHOR_SCALE) as u64;
@@ -517,6 +566,48 @@ fn zoom_source_rect(
 	let source_y = center_y.saturating_sub(source_h / 2).min(max_y);
 
 	(source_x, source_y, source_w, source_h)
+}
+
+fn zoom_source_size(
+	img_w: u32,
+	img_h: u32,
+	container_px_w: u32,
+	container_px_h: u32,
+	zoom_percent: u16,
+) -> (u32, u32) {
+	let zoom = zoom_percent.max(1) as f64;
+	let desired_w = (container_px_w.max(1) as f64 * 100.0 / zoom).max(1.0);
+	let desired_h = (container_px_h.max(1) as f64 * 100.0 / zoom).max(1.0);
+
+	// When the requested view is larger than the image in both axes, show the full image
+	// (Fit behavior) instead of forcing container aspect cropping.
+	if desired_w >= img_w.max(1) as f64 && desired_h >= img_h.max(1) as f64 {
+		return (img_w.max(1), img_h.max(1));
+	}
+
+	let scale_w = img_w.max(1) as f64 / desired_w;
+	let scale_h = img_h.max(1) as f64 / desired_h;
+	let scale = scale_w.min(scale_h).min(1.0);
+
+	let source_w = (desired_w * scale).floor().max(1.0).min(img_w as f64) as u32;
+	let source_h = (desired_h * scale).floor().max(1.0).min(img_h as f64) as u32;
+
+	(source_w.max(1), source_h.max(1))
+}
+
+fn fit_size_preserve_aspect(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+	let src_w = src_w.max(1);
+	let src_h = src_h.max(1);
+	let max_w = max_w.max(1);
+	let max_h = max_h.max(1);
+
+	let scale_w = max_w as f64 / src_w as f64;
+	let scale_h = max_h as f64 / src_h as f64;
+	let scale = scale_w.min(scale_h).max(0.0);
+
+	let dst_w = (src_w as f64 * scale).floor().max(1.0).min(max_w as f64) as u32;
+	let dst_h = (src_h as f64 * scale).floor().max(1.0).min(max_h as f64) as u32;
+	(dst_w, dst_h)
 }
 
 #[cfg(test)]
@@ -589,6 +680,65 @@ mod tests {
 		assert_eq!(h, 200);
 		assert_eq!(x, 0);
 		assert_eq!(y, 600);
+	}
+
+	#[test]
+	fn fit_zoom_ratio_can_drop_below_manual_minimum() {
+		let fit = compute_fit_zoom_ratio(300, 200, 12_000, 8_000);
+		assert_eq!(fit, 2);
+	}
+
+	#[test]
+	fn zoom_out_from_very_small_fit_stays_fit() {
+		let mut state = AppState::default();
+		state.ui_state.fit_zoom_ratio = Some(2);
+		state.ui_state.zoom = ZoomLevel::Fit;
+
+		zoom_out(&mut state);
+
+		assert_eq!(state.ui_state.zoom, ZoomLevel::Fit);
+		assert_eq!(state.ui_state.status_message, "Zoom: Fit");
+	}
+
+	#[test]
+	fn zoom_source_rect_keeps_aspect_ratio_when_clamped() {
+		let (_x, _y, w, h) = zoom_source_rect(3000, 4000, 1000, 600, 10, (5000, 5000));
+		// Container is 1000:600 == 5:3. Allow <=1px drift from integer rounding.
+		let lhs = (w as i64) * 3;
+		let rhs = (h as i64) * 5;
+		assert!((lhs - rhs).abs() <= 1);
+	}
+
+	#[test]
+	fn zoom_source_rect_uses_full_image_at_fit() {
+		let fit = compute_fit_zoom_ratio(1000, 1000, 2000, 1000);
+		assert_eq!(fit, 50);
+		let (_x, _y, w, h) = zoom_source_rect(2000, 1000, 1000, 1000, fit, (5000, 5000));
+		assert_eq!(w, 2000);
+		assert_eq!(h, 1000);
+	}
+
+	#[test]
+	fn fit_size_preserve_aspect_for_landscape_in_square() {
+		let (w, h) = fit_size_preserve_aspect(2000, 1000, 1000, 1000);
+		assert_eq!(w, 1000);
+		assert_eq!(h, 500);
+	}
+
+	#[test]
+	fn logical_container_size_for_halfblocks_uses_double_height() {
+		let area = Rect::new(0, 0, 100, 40);
+		let (w, h) = logical_container_size(area, Some((8, 16)), ProtocolType::Halfblocks);
+		assert_eq!(w, 100);
+		assert_eq!(h, 80);
+	}
+
+	#[test]
+	fn logical_container_size_for_pixel_protocol_uses_font_pixels() {
+		let area = Rect::new(0, 0, 100, 40);
+		let (w, h) = logical_container_size(area, Some((8, 16)), ProtocolType::Kitty);
+		assert_eq!(w, 800);
+		assert_eq!(h, 640);
 	}
 
 	#[test]

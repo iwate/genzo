@@ -555,16 +555,10 @@ impl App {
     fn maybe_trigger_zoom_compute(&mut self) {
         let fit_ratio = self.state.ui_state.fit_zoom_ratio.unwrap_or(100);
         let zoom = match self.state.ui_state.zoom {
-            // Keep a fit-sized cache warm so Fit-mode transitions can render the previous
-            // image while the new ThreadProtocol is resizing (no background flash).
-            ZoomLevel::Fit => fit_ratio,
+            ZoomLevel::Fit => return,
             ZoomLevel::Percent(p) => p,
         };
-        let should_compute = match self.state.ui_state.zoom {
-            ZoomLevel::Fit => true,
-            ZoomLevel::Percent(_) => zoom > fit_ratio,
-        };
-        if !should_compute {
+        if zoom <= fit_ratio {
             return;
         }
         let content_area = match self.state.ui_state.preview_content_area {
@@ -595,9 +589,11 @@ impl App {
         let Some(picker) = &self.state.picker else {
             return;
         };
-        let Some((font_w, font_h)) = self.state.font_size else {
-            return;
-        };
+        let font_size = self.state.font_size;
+        let protocol_type = self
+            .state
+            .image_protocol
+            .effective_protocol(self.state.detected_protocol);
         if let Some(handle) = self.zoom_task_abort.take() {
             handle.abort();
         }
@@ -612,8 +608,8 @@ impl App {
                     &picker,
                     content_area,
                     zoom_percent,
-                    font_w,
-                    font_h,
+                    font_size,
+                    protocol_type,
                     anchor_permille,
                 )
             })

@@ -92,6 +92,11 @@ fn collect_cpp_files(dir: &Path, out: &mut Vec<PathBuf>) {
             }
             collect_cpp_files(&path, out);
         } else if matches!(path.extension().and_then(|e| e.to_str()), Some("cpp" | "c")) {
+            // Skip placeholder files (_ph.cpp) which duplicate symbols from real implementations
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.ends_with("_ph.cpp") {
+                continue;
+            }
             out.push(path);
         }
     }

@@ -1,5 +1,13 @@
 /target
 /docs
+/examples
 *.dng
+*.DNG
+*.ARW
+*.NEF
+*.PEF
+*.RAW
+*.RW2
+*.cr2
 *.jpg
 *.png
